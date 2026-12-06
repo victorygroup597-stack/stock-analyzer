@@ -787,7 +787,15 @@ setTimeout(() => finder().catch(e => console.log('[finder]', e.message)), 5000);
 
 // Search; if nothing matches (e.g. an old symbol like TATAMOTORS), retry with the words split
 // ("TATA MOTORS") and then with shorter prefixes so the user still gets suggestions.
+// Popular nicknames / old names that Yahoo search doesn't know
+const ALIASES = { zomato: 'ETERNAL', sbi: 'SBIN', airtel: 'BHARTIARTL', hul: 'HINDUNILVR', 'l&t': 'LT', lnt: 'LT', 'larsen': 'LT', lic: 'LICI', dmart: 'DMART',
+  'avenue supermarts': 'DMART', 'm&m': 'M&M', mahindra: 'M&M', 'bajaj finance': 'BAJFINANCE', 'maruti': 'MARUTI', 'jio': 'JIOFIN', 'jio financial': 'JIOFIN',
+  'tata motors': 'TMPV', tatamotors: 'TMPV', 'hdfc': 'HDFCBANK', 'icici': 'ICICIBANK', 'kotak': 'KOTAKBANK', 'axis': 'AXISBANK', 'ongc': 'ONGC', 'infosys': 'INFY',
+  'ultratech': 'ULTRACEMCO', 'asian paints': 'ASIANPAINT', 'sun pharma': 'SUNPHARMA', 'dr reddy': 'DRREDDY', 'hero': 'HEROMOTOCO', 'eicher': 'EICHERMOT', 'royal enfield': 'EICHERMOT',
+  'swiggy': 'SWIGGY', 'paytm': 'PAYTM', 'nykaa': 'NYKAA', 'policybazaar': 'POLICYBZR', 'indigo': 'INDIGO', 'irctc': 'IRCTC', 'hal': 'HAL', 'bel': 'BEL' };
 async function search(q) {
+  const alias = ALIASES[q.trim().toLowerCase()];
+  if (alias) { const r = await searchOnce(alias); const exact = r.filter(x => x.symbol === alias); if (exact.length) return [...exact, ...r.filter(x => x.symbol !== alias)]; }
   const tries = [q];
   if (/^[A-Za-z]{6,}$/.test(q)) {
     for (const w of ['TATA', 'BAJAJ', 'ADANI', 'HINDUSTAN', 'HDFC', 'ICICI', 'BHARAT', 'INDIAN', 'MAHINDRA', 'RELIANCE', 'JSW', 'GODREJ'])
