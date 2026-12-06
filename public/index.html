@@ -18,6 +18,7 @@ nav button.on{background:var(--acc);color:#000;border-color:var(--acc)}
 main{padding:20px;max-width:1400px;margin:auto}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
 .card h3{margin:0 0 12px;font-size:15px}.grid{display:grid;gap:12px}.g2{grid-template-columns:repeat(auto-fit,minmax(420px,1fr))}
 .idx{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.idx div{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px}
+.idx .idxCard{cursor:pointer;transition:border-color .15s,transform .15s}.idx .idxCard:hover{border-color:#4f8cff;transform:translateY(-2px)}
 .idx b{display:block;font-size:12px;color:var(--mut)}.idx span{font-size:17px;font-weight:600}
 .up{color:var(--good)}.dn{color:var(--bad)}.mut{color:var(--mut)}
 table{width:100%;border-collapse:collapse}th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:left}th{color:var(--mut);font-weight:500;font-size:12px;cursor:pointer;white-space:nowrap}
@@ -57,6 +58,7 @@ tbody tr:hover{background:#1c2128}td.num,th.num{text-align:right}
 </header>
 <main>
   <section id="dash">
+    <div class="mut" style="font-size:12px;margin-bottom:6px">👆 Kisi bhi index par click karein — uska poora analysis (chart, trend, RSI, MACD, support/resistance) khul jayega</div>
     <div class="idx" id="idx"><div class="loading">Indices load ho rahe hain…</div></div>
     <div class="card" style="margin-top:16px">
       <h3>Nifty 50 Screener <span class="mut" style="font-weight:400">— kisi bhi row par click karke full analysis dekhein</span></h3>
@@ -190,7 +192,7 @@ document.addEventListener('click', e => { if (!e.target.closest('.search')) $('#
 // ---------- dashboard ----------
 async function loadIdx() {
   const r = await fetch('/api/indices').then(r => r.json()).catch(() => []);
-  $('#idx').innerHTML = r.map(x => `<div><b>${x.name}</b><span>${fmt(x.price)}</span> <small class="${cls(x.chg)}">${x.chg > 0 ? '▲' : '▼'} ${fmt(x.chg)} (${fmt(x.chgPct)}%)</small><br><small class="mut">${x.above200 == null ? '' : x.above200 ? '200DMA ke upar ✓' : '200DMA ke neeche ✗'}</small></div>`).join('') || '<div>Indices nahi mile</div>';
+  $('#idx').innerHTML = r.map(x => `<div class="idxCard" title="${x.name} ka poora analysis dekhne ke liye click karein" onclick="openIdx('${x.symbol}')"><b>${x.name}</b><span>${fmt(x.price)}</span> <small class="${cls(x.chg)}">${x.chg > 0 ? '▲' : '▼'} ${fmt(x.chg)} (${fmt(x.chgPct)}%)</small><br><small class="mut">${x.above200 == null ? '' : x.above200 ? '200DMA ke upar ✓' : '200DMA ke neeche ✗'}</small></div>`).join('') || '<div>Indices nahi mile</div>';
 }
 let scr = [], sortK = 'mcap', sortD = -1;
 async function loadScr() {
@@ -207,6 +209,7 @@ document.querySelectorAll('.filters input').forEach(i => i.onchange = drawScr);
 document.querySelectorAll('#scr th').forEach(th => th.onclick = () => { const k = th.dataset.k; sortD = sortK === k ? -sortD : -1; sortK = k; drawScr(); });
 $('#ex').onchange = loadScr;
 function openS(s) { $('#q').value = s; go(); }
+function openIdx(s) { $('#ex').value = 'IDX'; $('#q').value = s; window.scrollTo(0, 0); go(); }
 
 // ---------- stock analysis ----------
 let goId = 0;
