@@ -35,13 +35,19 @@ tbody tr:hover{background:#1c2128}td.num,th.num{text-align:right}
 .bars{display:flex;align-items:flex-end;gap:6px;height:110px;margin-top:8px}.bars div{flex:1;background:var(--acc);border-radius:3px 3px 0 0;position:relative;min-height:2px}.bars span{position:absolute;bottom:-18px;left:0;right:0;text-align:center;font-size:10px;color:var(--mut)}
 .bars div.neg{background:var(--bad)}
 .srcs{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}.src{display:block;text-decoration:none;background:#0d1117;border:1px solid var(--line);border-radius:8px;padding:10px 12px}
-.src:hover{border-color:var(--acc)}.src b{display:block;margin-bottom:4px}.src span{font-size:12px;color:var(--mut)}
+.src:hover{border-color:var(--acc)}
+.frames{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}.frame{background:#0d1117;border:1px solid var(--line);border-top-width:4px;border-radius:8px;padding:12px}
+.tfs{display:flex;gap:4px;flex-wrap:wrap}.tf.on{background:var(--acc);color:#000;border-color:var(--acc)}
+.fcards{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}.fcard{background:#0d1117;border:1px solid var(--line);border-radius:8px;padding:12px}
+.fcard h4{margin:0 0 4px}.fcard .d{font-size:12px;color:var(--mut);margin-bottom:8px}.frow{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);cursor:pointer}.frow:hover{background:#161b22}
+.tag{display:inline-block;font-size:10px;padding:1px 6px;border-radius:10px;background:#21262d;margin:2px 2px 0 0}
+.sbar{display:inline-block;width:60px;height:6px;background:#30363d;border-radius:3px;vertical-align:middle;margin-left:6px}.sbar i{display:block;height:6px;border-radius:3px}.src b{display:block;margin-bottom:4px}.src span{font-size:12px;color:var(--mut)}
 </style>
 </head>
 <body>
 <header>
   <h1>📈 Stock Analyzer</h1>
-  <nav><button id="tDash" class="on" onclick="show('dash')">Dashboard</button><button id="tLive" onclick="show('live')">🔴 Live Panel</button><button id="tStock" onclick="show('stock')">Stock Analysis</button></nav>
+  <nav><button id="tDash" class="on" onclick="show('dash')">Dashboard</button><button id="tBest" onclick="show('best')">🏆 Best Stocks</button><button id="tLive" onclick="show('live')">🔴 Live Panel</button><button id="tStock" onclick="show('stock')">Stock Analysis</button></nav>
   <div class="search">
     <input id="q" placeholder="Stock ka naam ya symbol likhein (e.g. TCS, Reliance, HDFC)…" autocomplete="off">
     <select id="ex"><option value="NS">NSE</option><option value="BO">BSE</option></select>
@@ -70,6 +76,7 @@ tbody tr:hover{background:#1c2128}td.num,th.num{text-align:right}
       </tr></thead><tbody><tr><td colspan="11" class="loading">Load ho raha hai…</td></tr></tbody></table></div>
     </div>
   </section>
+  <section id="best" style="display:none"><div class="loading">Best stocks dhoonde ja rahe hain…</div></section>
   <section id="live" style="display:none">
     <div class="card">
       <div class="head"><h3 style="margin:0">🔴 Live Share Panel <span class="mut" style="font-weight:400" id="liveStatus">— connect ho raha hai…</span></h3>
@@ -88,7 +95,44 @@ const fmt = (x, d = 2) => x == null || !isFinite(x) ? '—' : (+x).toLocaleStrin
 const cr = x => x == null ? '—' : '₹' + fmt(x / 1e7, 0) + ' Cr';
 const cls = x => x > 0 ? 'up' : x < 0 ? 'dn' : '';
 const sc = n => n == null ? 'var(--mut)' : n >= 70 ? 'var(--good)' : n >= 45 ? 'var(--warn)' : 'var(--bad)';
-function show(t) { for (const [s, b] of [['dash', 'tDash'], ['live', 'tLive'], ['stock', 'tStock']]) { $('#' + s).style.display = t === s ? '' : 'none'; $('#' + b).classList.toggle('on', t === s); } }
+function show(t) { for (const [s, b] of [['dash', 'tDash'], ['best', 'tBest'], ['live', 'tLive'], ['stock', 'tStock']]) { $('#' + s).style.display = t === s ? '' : 'none'; $('#' + b).classList.toggle('on', t === s); } if (t === 'best') loadBest(); }
+
+// ---------- Best Stock Finder ----------
+let bestData = null, bestLoading = false, bestSort = 'score';
+async function loadBest(force) {
+  if (bestLoading || (bestData && !force && Date.now() - bestData.updated < 15 * 60e3)) { if (bestData) drawBest(); return; }
+  bestLoading = true;
+  if (!bestData) $('#best').innerHTML = '<div class="card loading">⏳ ~100 stocks (Nifty 50 + Next 50) ka trend, momentum aur fundamentals check ho raha hai… pehli baar 30–60 second lag sakte hain.</div>';
+  try { const r = await fetch('/api/finder').then(r => r.json()); if (r.error) throw new Error(r.error); bestData = r; drawBest(); }
+  catch (e) { $('#best').innerHTML = `<div class="card">❌ ${e.message} <button class="btn" onclick="loadBest(true)">Dobara try karein</button></div>`; }
+  bestLoading = false;
+}
+function drawBest() {
+  const D = bestData, M = Object.fromEntries(D.rows.map(r => [r.symbol, r]));
+  const sbar = (n, max) => `<span class="sbar"><i style="width:${n / max * 100}%;background:${sc(n / max * 100)}"></i></span>`;
+  const item = s => { const r = M[s]; if (!r) return ''; return `<div class="frow" onclick="$('#ex').value='NS';openS('${r.symbol}')"><div><b>${r.symbol}</b> <span class="mut" style="font-size:11px">${r.name || ''}</span><div>${r.tags.map(t => `<span class="tag">${t}</span>`).join('')}</div></div>
+    <div style="text-align:right;white-space:nowrap"><b style="color:${sc(r.score)}">${r.score}</b><span class="mut">/100</span><div class="${cls(r.chgPct)}" style="font-size:12px">₹${fmt(r.price)} (${fmt(r.chgPct)}%)</div></div></div>`; };
+  const card = (title, desc, list) => `<div class="fcard"><h4>${title}</h4><div class="d">${desc}</div>${list.length ? list.map(item).join('') : '<div class="mut">Abhi koi stock is shart par nahi hai</div>'}</div>`;
+  const rows = [...D.rows].sort((a, b) => (b[bestSort] ?? -1e9) - (a[bestSort] ?? -1e9));
+  $('#best').innerHTML = `
+  <div class="card"><div class="head"><h3 style="margin:0">🏆 Best Stock Finder</h3><div class="mut" style="font-size:12px">${D.count} stocks scan kiye · update ${new Date(D.updated).toLocaleTimeString('en-IN')} · har 15 min <button class="btn" style="padding:3px 8px" onclick="loadBest(true)">↻</button></div></div>
+    <p class="note" style="margin:8px 0 0">Har stock ko 100 me se score: <b>Trend (40)</b> — 200/50 DMA, golden cross, mahine ka trend, 52W high ke paas · <b>Momentum (30)</b> — RSI, Nifty se aage, MACD, volume · <b>Fundamentals (30)</b> — ROE, sector se sasta P/E, kam karza, munafa.</p></div>
+  <div class="card" style="border-color:var(--warn)">⚠️ <b>Ye list research ke liye hai, kharidne ki salah (advice) nahi.</b> Score pichle data se nikala gaya hai — bhavishya ki guarantee nahi. Kharidne se pehle stock ka poora analysis, Yearly Increase aur Chart Reader dekhein, aur utna hi paisa lagayein jitna risk utha sakein. Zaroorat ho to SEBI-registered advisor se baat karein.</div>
+  <div class="fcards">
+    ${card('🥇 Top 10 — sabse zyada score', 'Trend + Momentum + Fundamentals teeno me achhe', D.top)}
+    ${card('🚀 Momentum Leaders', 'Abhi sabse tez chal rahe (trend + momentum)', D.momentum)}
+    ${card('💎 Value + Quality', 'Sector se sasta P/E aur ROE 15% se zyada', D.value)}
+    ${card('🎯 Uptrend me girawat (Dip)', '200 DMA ke upar par RSI 45 se neeche — achhe stock me thodi girawat', D.dip)}
+    ${card('⚠️ Sabse kamzor', 'Sabse kam score — inme savdhaan rahein', D.weak)}
+  </div>
+  <div class="card" style="margin-top:16px"><h3>Poori list (${D.count}) — column par click karke sort karein</h3><div style="overflow:auto"><table><thead><tr>
+    ${[['symbol', 'Stock'], ['score', 'Score'], ['trendScore', 'Trend /40'], ['momScore', 'Momentum /30'], ['fundScore', 'Fund. /30'], ['price', 'Price'], ['ret1m', '1M %'], ['ret3m', '3M %'], ['rsi', 'RSI'], ['pe', 'P/E'], ['roe', 'ROE %'], ['fromHigh', '52W High se']].map(([k, l]) => `<th class="${k === 'symbol' ? '' : 'num'}" onclick="bestSort='${k}';drawBest()">${l}${bestSort === k ? ' ▼' : ''}</th>`).join('')}<th>Kyun</th></tr></thead><tbody>
+    ${rows.map(r => `<tr style="cursor:pointer" onclick="$('#ex').value='NS';openS('${r.symbol}')"><td><b>${r.symbol}</b><div>${r.tags.map(t => `<span class="tag">${t}</span>`).join('')}</div></td>
+      <td class="num"><b style="color:${sc(r.score)}">${r.score}</b></td><td class="num">${r.trendScore}${sbar(r.trendScore, 40)}</td><td class="num">${r.momScore}${sbar(r.momScore, 30)}</td><td class="num">${r.fundScore}${sbar(r.fundScore, 30)}</td>
+      <td class="num">${fmt(r.price)}</td><td class="num ${cls(r.ret1m)}">${fmt(r.ret1m, 1)}</td><td class="num ${cls(r.ret3m)}">${fmt(r.ret3m, 1)}</td><td class="num">${fmt(r.rsi, 0)}</td><td class="num">${fmt(r.pe, 1)}</td><td class="num">${fmt(r.roe, 0)}</td><td class="num">${fmt(r.fromHigh, 1)}%</td>
+      <td class="note" style="min-width:220px">${r.why.join(' · ')}</td></tr>`).join('')}
+  </tbody></table></div></div>`;
+}
 
 // ---------- live panel (Server-Sent Events, 1 sec) ----------
 const DEF_LIVE = ['^NSEI', '^BSESN', '^NSEBANK', 'RELIANCE.NS', 'TCS.NS', 'HDFCBANK.NS', 'ICICIBANK.NS', 'INFY.NS', 'SBIN.NS', 'BHARTIARTL.NS', 'ITC.NS', 'LT.NS', 'TCS.BO'];
@@ -169,8 +213,16 @@ async function go() {
   const s = $('#q').value.trim(); if (!s) return; show('stock');
   $('#stock').innerHTML = `<div class="loading">⏳ ${s} ka analysis ho raha hai (fundamentals + technicals + trends)…</div>`;
   const d = await fetch(`/api/analyze?symbol=${encodeURIComponent(s)}&ex=${$('#ex').value}`).then(r => r.json()).catch(e => ({ error: e.message }));
-  if (d.error) { $('#stock').innerHTML = `<div class="card">❌ ${d.error}<br><span class="mut">Symbol check karein (NSE ke liye e.g. TCS, BSE ke liye bhi wahi symbol e.g. TCS + BSE select karein).</span></div>`; return; }
+  if (d.error) {
+    const sug = await fetch('/api/search?q=' + encodeURIComponent(s)).then(r => r.json()).catch(() => []);
+    $('#stock').innerHTML = `<div class="card">❌ ${d.error}
+      ${Array.isArray(sug) && sug.length ? `<div style="margin-top:10px">Kya aap inme se koi dhoondh rahe the?<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${sug.slice(0, 8).map(x => `<button class="btn" onclick="$('#ex').value='${x.ex}';openS('${x.symbol}')"><b>${x.symbol}</b> <span class="mut">${x.ex === 'BO' ? 'BSE' : 'NSE'} · ${x.name || ''}</span></button>`).join('')}</div></div>` : ''}
+      <p class="note">Tip: company ka naam (jaise "tata steel") ya NSE symbol (jaise TATASTEEL) dono likh sakte hain. Search box me likhte hi suggestions aate hain.</p></div>`;
+    return;
+  }
   render(d);
+  if (d.resolvedFrom) $('#stock').insertAdjacentHTML('afterbegin', `<div class="card" style="border-color:var(--acc)">🔎 "${d.resolvedFrom}" ke liye <b>${d.symbol}</b> (${d.name}) dikha rahe hain.${d.alternatives?.length ? ` Doosre: ${d.alternatives.map(x => `<a href="#" onclick="$('#ex').value='${x.ex}';openS('${x.symbol}');return false">${x.symbol}</a>`).join(', ')}` : ''}</div>`);
+  if (d.historyFrom) $('#stock').insertAdjacentHTML('afterbegin', `<div class="card" style="border-color:var(--acc)">ℹ️ Yahoo ke paas is stock ka BSE history data kam hai, isliye chart aur indicators NSE ke data se bane hain (dono exchange par price lagbhag same hota hai). Upar ka price BSE ka hai.</div>`);
 }
 const vf = (v, f) => v == null ? '—' : f === '%' ? fmt(v) + '%' : f === 'x' ? fmt(v) : f === 'cr' ? cr(v) : fmt(v);
 const list = arr => `<ul class="chk">${arr.map(t => `<li><span class="dot ${t.status}"></span><div><div>${t.name}</div><div class="d">${t.detail || ''}</div></div></li>`).join('')}</ul>`;
@@ -242,10 +294,18 @@ function render(d) {
     ${[['Fundamental', S.fundamental], ['Daily Trend (Intraday)', S.daily], ['Weekly Trend (Swing)', S.weekly], ['Monthly Trend (Positional)', S.monthly], ['Option Buying Setup', S.option]].map(([l, n]) => `<div class="score"><div class="n" style="color:${sc(n)}">${n ?? '—'}</div><div class="l">${l}</div></div>`).join('')}
   </div><p class="note">🟢 Pass &nbsp; 🟡 Theek-thaak &nbsp; 🔴 Fail &nbsp; ⚪ Data nahi. Score = pass parameters ka % (jinka data mila).</p></div>
 
+  ${readerHTML(d)}
   ${yearlyHTML(d)}
-  <div class="card"><h3>Chart (Daily) — Candles, 20 EMA, 50 / 200 SMA, Bollinger Bands</h3>
-    <div class="legend"><span style="color:#d29922">━ 20 EMA</span> &nbsp; <span style="color:#58a6ff">━ 50 SMA</span> &nbsp; <span style="color:#bc8cff">━ 200 SMA</span> &nbsp; <span style="color:#8b949e">┅ Bollinger</span> &nbsp; <span style="color:#3fb950">— Support</span> &nbsp; <span style="color:#f85149">— Resistance</span></div>
-    <div id="chart"></div><div class="legend">RSI (14) — 70 overbought / 30 oversold</div><div id="rsiC"></div><div class="legend">MACD (12, 26, 9)</div><div id="macdC"></div></div>
+  <div class="card"><div class="head"><h3 style="margin:0">📊 Chart</h3>
+      <div class="tfs">${[['I', '15 Min (Aaj)'], ['D', 'Daily'], ['W', 'Weekly'], ['M', 'Monthly']].map(([k, l]) => `<button class="btn tf${k === 'D' ? ' on' : ''}" data-tf="${k}">${l}</button>`).join('')}</div></div>
+    <div class="legend" id="chartLegend"></div>
+    <div id="chart"></div><div id="ind"><div class="legend">RSI (14) — 70 se upar = overbought (zyada chadh gaya), 30 se neeche = oversold (zyada gir gaya)</div><div id="rsiC"></div><div class="legend">MACD (12, 26, 9) — neeli line peeli ke upar = tezi ka momentum</div><div id="macdC"></div></div>
+    <details style="margin-top:10px"><summary>Chart kaise padhein? (aasaan bhasha me)</summary><ul class="note" style="line-height:1.8">
+      <li><b>Candle:</b> 🟩 hara = us din/time price badha (close &gt; open), 🟥 laal = gira. Lambi body = zor, patli body = confusion. Upar/neeche ki patli line (wick) batati hai price kahan tak gaya aur waapas aaya.</li>
+      <li><b>Moving Average lines:</b> price line ke <b>upar</b> = tezi, <b>neeche</b> = mandi. 50 wali line 200 wali ke upar ho to bada trend tezi ka (Golden Cross).</li>
+      <li><b>Support (hari dotted line):</b> wo daam jahan pehle girna ruka tha — wahan se phir sahara mil sakta hai. <b>Resistance (laal):</b> jahan pehle chadhna ruka tha.</li>
+      <li><b>Volume (neeche ke bars):</b> bade bars = zyada log trade kar rahe hain. Breakout ke saath bada volume ho to move pakka maana jaata hai.</li>
+      <li><b>Uptrend:</b> har naya high pichle se ooncha aur har low bhi ooncha. <b>Downtrend:</b> dono neeche. <b>Sideways:</b> ek range me upar-neeche.</li></ul></details></div>
 
   <div class="grid g2">
     <div class="card"><h3>📊 Fundamental Parameters</h3><table><thead><tr><th></th><th>Parameter</th><th class="num">Value</th><th>Rule</th></tr></thead><tbody>
@@ -298,12 +358,37 @@ function render(d) {
     <p class="note">📄 Annual Report & Investor Presentation: <a target="_blank" href="https://www.nseindia.com/get-quotes/equity?symbol=${enc}">NSE ↗</a> · <a target="_blank" href="https://www.screener.in/company/${enc}/consolidated/">Screener ↗</a> · <a target="_blank" href="https://www.bseindia.com/">BSE ↗</a> ${d.website ? `· <a target="_blank" href="${d.website}">Company website ↗</a>` : ''}</p>
     <details><summary>Business summary</summary><p class="note">${d.summary}</p></details>
   </div>`;
-  drawChart(d);
+  drawChart(d, 'D');
+  document.querySelectorAll('.tf').forEach(b => b.onclick = () => { document.querySelectorAll('.tf').forEach(x => x.classList.toggle('on', x === b)); drawChart(d, b.dataset.tf); });
   stockSym = d.yahoo; connectLive();
 }
-function drawChart(d) {
+// ---------- Chart Reader ----------
+function readerHTML(d) {
+  const R = d.reader; if (!R) return '';
+  const look = t => t === 'UP' ? ['▲', 'UP — upar ja raha hai', 'var(--good)'] : t === 'DOWN' ? ['▼', 'DOWN — neeche ja raha hai', 'var(--bad)'] : t === 'SIDEWAYS' ? ['▬', 'SIDEWAYS — ek range me', 'var(--warn)'] : ['?', 'Data nahi', 'var(--mut)'];
+  return `<div class="card"><h3>🧭 Chart Reader — stock upar ja raha hai, neeche ya ruka hai?</h3>
+    <p style="font-size:15px;line-height:1.6;margin:0 0 14px">${R.summary}</p>
+    <div class="frames">${R.frames.map(f => { const [ic, txt, col] = look(f.trend); return `<div class="frame" style="border-color:${col}">
+      <div class="mut" style="font-size:12px">${f.label}</div>
+      <div style="font-size:30px;color:${col};line-height:1.1">${ic}</div>
+      <div style="font-weight:700;color:${col}">${txt}</div>
+      ${f.chg != null ? `<div class="${cls(f.chg)}" style="font-size:18px;font-weight:600">${f.chg >= 0 ? '+' : ''}${fmt(f.chg)}%</div>` : ''}
+      ${f.strength != null ? `<div class="mut" style="font-size:11px;margin-top:4px">Trend ki taakat: ${f.strength}/100</div><div style="height:5px;background:#30363d;border-radius:3px"><div style="height:5px;width:${f.strength}%;background:${col};border-radius:3px"></div></div>` : ''}
+      ${f.lo != null ? `<div class="mut" style="font-size:11px;margin-top:6px">Range: ₹${fmt(f.lo)} – ₹${fmt(f.hi)}</div>` : ''}
+      <ul class="note" style="padding-left:16px;margin:8px 0 0">${(f.why || []).map(w => `<li>${w}</li>`).join('')}</ul></div>`; }).join('')}</div>
+    <h4 style="margin:16px 0 6px">🕯 Aakhri candle kya keh raha hai</h4>
+    <ul class="note" style="font-size:13px;line-height:1.8;margin:0;padding-left:18px">${R.candle.map(c => `<li>${c}</li>`).join('')}</ul>
+    <p class="note">${R.sessionDate ? `"Aaj" = aakhri trading session (${new Date(R.sessionDate).toLocaleDateString('en-IN')}). ` : ''}Trend chart ki chaal se nikala gaya hai — ye bhavishya ki guarantee nahi hai.</p></div>`;
+}
+const smaArr = (a, n) => a.map((_, i) => i < n - 1 ? null : a.slice(i - n + 1, i + 1).reduce((x, y) => x + y, 0) / n);
+let charts = [];
+function drawChart(d, tf) {
   if (!window.LightweightCharts) { $('#chart').innerHTML = '<div class="mut">Chart library load nahi hui (internet check karein)</div>'; return; }
-  const opt = h => ({ autoSize: true, layout: { background: { color: '#161b22' }, textColor: '#8b949e' }, grid: { vertLines: { color: '#21262d' }, horzLines: { color: '#21262d' } }, timeScale: { borderColor: '#30363d' }, rightPriceScale: { borderColor: '#30363d' }, crosshair: { mode: 0 } });
+  charts.forEach(c => c.remove()); charts = [];
+  const opt = h => ({ autoSize: true, layout: { background: { color: '#161b22' }, textColor: '#8b949e' }, grid: { vertLines: { color: '#21262d' }, horzLines: { color: '#21262d' } }, timeScale: { borderColor: '#30363d', timeVisible: tf === 'I' }, rightPriceScale: { borderColor: '#30363d' }, crosshair: { mode: 0 } });
+  if (tf !== 'D') return drawSimpleChart(d, tf, opt);
+  $('#ind').style.display = '';
+  $('#chartLegend').innerHTML = '<span style="color:#d29922">━ 20 EMA</span> &nbsp; <span style="color:#58a6ff">━ 50 SMA</span> &nbsp; <span style="color:#bc8cff">━ 200 SMA</span> &nbsp; <span style="color:#8b949e">┅ Bollinger</span> &nbsp; <span style="color:#3fb950">┅ Support</span> &nbsp; <span style="color:#f85149">┅ Resistance</span>';
   const c1 = LightweightCharts.createChart($('#chart'), opt(420));
   const T = x => x.t + 19800;
   const cs = c1.addCandlestickSeries({ upColor: '#3fb950', downColor: '#f85149', borderVisible: false, wickUpColor: '#3fb950', wickDownColor: '#f85149' });
@@ -322,7 +407,26 @@ function drawChart(d) {
   const sl = c3.addLineSeries({ color: '#d29922', lineWidth: 1, priceLineVisible: false }); sl.setData(d.chart.filter(x => x.sig != null).map(x => ({ time: T(x), value: x.sig })));
   const n = d.chart.length; [c1, c2, c3].forEach(c => c.timeScale().setVisibleLogicalRange({ from: n - 180, to: n }));
   // sync scroll
-  const charts = [c1, c2, c3]; charts.forEach(c => c.timeScale().subscribeVisibleLogicalRangeChange(r => { if (!r) return; charts.forEach(o => o !== c && o.timeScale().setVisibleLogicalRange(r)); }));}
+  charts = [c1, c2, c3]; charts.forEach(c => c.timeScale().subscribeVisibleLogicalRangeChange(r => { if (!r) return; charts.forEach(o => o !== c && o.timeScale().setVisibleLogicalRange(r)); }));
+}
+// 15-min / weekly / monthly: candles + volume + 20 & 50 period averages
+function drawSimpleChart(d, tf, opt) {
+  const bars = (d.chartTF || {})[{ I: 'intraday', W: 'weekly', M: 'monthly' }[tf]] || [];
+  $('#ind').style.display = 'none';
+  const unit = { I: '15-min candle', W: 'hafte', M: 'mahine' }[tf];
+  $('#chartLegend').innerHTML = `Har candle = 1 ${unit}. &nbsp; <span style="color:#d29922">━ 20 ${tf === 'I' ? 'candle' : unit} avg</span> &nbsp; <span style="color:#58a6ff">━ 50 ${tf === 'I' ? 'candle' : unit} avg</span>${tf === 'I' ? ' &nbsp; (pichle 5 trading din)' : ''}`;
+  if (!bars.length) { $('#chart').innerHTML = '<div class="mut" style="padding:20px">Is timeframe ka data nahi mila.</div>'; return; }
+  const c1 = LightweightCharts.createChart($('#chart'), opt(420)); charts = [c1];
+  const T = x => x.t + 19800;
+  const cs = c1.addCandlestickSeries({ upColor: '#3fb950', downColor: '#f85149', borderVisible: false, wickUpColor: '#3fb950', wickDownColor: '#f85149' });
+  cs.setData(bars.map(x => ({ time: T(x), open: x.o, high: x.h, low: x.l, close: x.c })));
+  const vol = c1.addHistogramSeries({ priceFormat: { type: 'volume' }, priceScaleId: 'v' }); c1.priceScale('v').applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+  vol.setData(bars.map(x => ({ time: T(x), value: x.v, color: x.c >= x.o ? '#3fb95055' : '#f8514955' })));
+  const C = bars.map(x => x.c);
+  [[20, '#d29922'], [50, '#58a6ff']].forEach(([n, color]) => { const a = smaArr(C, n); const s = c1.addLineSeries({ color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false }); s.setData(bars.map((x, i) => a[i] == null ? null : { time: T(x), value: a[i] }).filter(Boolean)); });
+  if (tf !== 'I') { d.levels.support.forEach(l => cs.createPriceLine({ price: l.price, color: '#3fb950', lineWidth: 1, lineStyle: 1, title: 'S' })); d.levels.resistance.forEach(l => cs.createPriceLine({ price: l.price, color: '#f85149', lineWidth: 1, lineStyle: 1, title: 'R' })); }
+  c1.timeScale().fitContent();
+}
 loadIdx(); loadScr(); setInterval(loadIdx, 60000); connectLive();
 </script>
 </body>

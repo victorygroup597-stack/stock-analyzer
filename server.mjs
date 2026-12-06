@@ -175,6 +175,7 @@ function macd(c) {
   const e12 = ema(c, 12), e26 = ema(c, 26);
   const line = c.map((_, i) => e12[i] != null && e26[i] != null ? e12[i] - e26[i] : null);
   const first = line.findIndex(v => v != null);
+  if (first < 0) return { line, sig: line.slice(), hist: line.slice() }; // too few bars
   const sig = Array(first).fill(null).concat(ema(line.slice(first), 9));
   return { line, sig, hist: line.map((v, i) => v != null && sig[i] != null ? v - sig[i] : null) };
 }
@@ -228,6 +229,47 @@ function betaVs(stock, index) {
   let cov = 0, vr = 0; for (const [y, x] of pairs) { cov += (x - mx) * (y - my); vr += (x - mx) ** 2; }
   return cov / vr;
 }
+// ---------------- Chart Reader ----------------
+// Classifies a stretch of prices as UP / DOWN / SIDEWAYS and explains why in plain words.
+// th = % move over the window that counts as a real trend for that timeframe.
+function readTrend(bars, th, label) {
+  if (!bars || bars.length < 3) return { label, trend: 'NA', text: 'Data kam hai' };
+  const C = bars.map(b => b.c), n = C.length, mean = C.reduce((a, b) => a + b, 0) / n;
+  // linear regression of close vs bar number
+  const xm = (n - 1) / 2; let sxy = 0, sxx = 0, sst = 0;
+  C.forEach((y, x) => { sxy += (x - xm) * (y - mean); sxx += (x - xm) ** 2; sst += (y - mean) ** 2; });
+  const slope = sxy / sxx, fitMove = slope * (n - 1) / mean * 100;
+  const r2 = sst ? (sxy * sxy) / (sxx * sst) : 0;
+  const chg = (C[n - 1] / bars[0].o - 1) * 100;
+  const third = Math.max(1, Math.floor(n / 3)), a = bars.slice(0, third), z = bars.slice(-third);
+  const hh = Math.max(...z.map(b => b.h)) > Math.max(...a.map(b => b.h)), hl = Math.min(...z.map(b => b.l)) > Math.min(...a.map(b => b.l));
+  const lh = !hh, ll = !hl;
+  const hi = Math.max(...bars.map(b => b.h)), lo = Math.min(...bars.map(b => b.l)), pos = hi > lo ? (C[n - 1] - lo) / (hi - lo) : 0.5;
+  let trend = 'SIDEWAYS';
+  if (fitMove > th && r2 > 0.25 && chg > 0) trend = 'UP'; else if (fitMove < -th && r2 > 0.25 && chg < 0) trend = 'DOWN';
+  const strength = Math.round(Math.min(100, Math.abs(fitMove) / th * 35 + r2 * 65) * (trend === 'SIDEWAYS' ? 0.5 : 1));
+  const why = [];
+  why.push(`Price ${chg >= 0 ? 'upar' : 'neeche'} gaya: ${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%`);
+  if (hh && hl) why.push('Naye high aur oonche low ban rahe hain — tezi (uptrend) ka pattern');
+  else if (lh && ll) why.push('High aur low dono neeche aa rahe hain — mandi (downtrend) ka pattern');
+  else why.push('High aur low ek range me hain — koi saaf disha nahi');
+  why.push(r2 > 0.6 ? 'Chaal seedhi aur saaf hai (consistent move)' : r2 > 0.3 ? 'Chaal me thode jhatke hain' : 'Chaal bahut jhatkedaar hai — upar-neeche ho raha hai');
+  why.push(pos > 0.8 ? 'Price is period ke top ke paas hai' : pos < 0.2 ? 'Price is period ke bottom ke paas hai' : `Price range ke beech me hai (${Math.round(pos * 100)}% par)`);
+  return { label, trend, chg, strength, r2, hi, lo, from: bars[0].t, to: bars[n - 1].t, bars: n, why };
+}
+function readCandle(b, prev, avgRange) {
+  const body = Math.abs(b.c - b.o), rng = (b.h - b.l) || 1, up = b.h - Math.max(b.o, b.c), dn = Math.min(b.o, b.c) - b.l;
+  const green = b.c >= b.o, big = rng > avgRange * 1.3, out = [];
+  if (body / rng < 0.1) out.push('➖ Doji candle — buyers aur sellers barabar, market confused hai. Agle candle ka wait karein.');
+  else if (dn > body * 2 && up < body) out.push(green ? '🔨 Hammer — neeche gira par neeche se kharidari aayi. Girawat ruk sakti hai (bullish sign).' : '🔨 Hanging-man jaisa — neeche se kharidari aayi par close kamzor. Savdhaan.');
+  else if (up > body * 2 && dn < body) out.push(green ? '⭐ Upar lambi wick — upar jaakar bikwali aayi. Upar resistance hai.' : '🌠 Shooting star — upar jaakar zor se bikwali. Girawat ka sign ho sakta hai.');
+  else if (body / rng > 0.7) out.push(green ? '🟩 Bada hara candle — poore din buyers haavi rahe (strong tezi).' : '🟥 Bada laal candle — poore din sellers haavi rahe (strong mandi).');
+  else out.push(green ? '🟢 Hara candle — close open se upar, buyers thode aage.' : '🔴 Laal candle — close open se neeche, sellers thode aage.');
+  if (prev && green && prev.c < prev.o && b.c > prev.o && b.o < prev.c) out.push('🔄 Bullish Engulfing — aaj ke hare candle ne kal ka laal candle poora dhak liya. Tezi palat sakti hai.');
+  if (prev && !green && prev.c > prev.o && b.o > prev.c && b.c < prev.o) out.push('🔄 Bearish Engulfing — aaj ke laal candle ne kal ka hara candle dhak liya. Mandi aa sakti hai.');
+  if (big) out.push('📏 Aaj ki range normal se badi hai — tez halchal (volatility) hai.');
+  return out;
+}
 const pct = (a, b) => a != null && b ? (a / b - 1) * 100 : null;
 const cagr = (first, lastV, years) => first > 0 && lastV > 0 && years > 0 ? ((lastV / first) ** (1 / years) - 1) * 100 : null;
 const median = a => { const s = a.filter(x => x != null && isFinite(x) && x > 0).sort((x, y) => x - y); if (!s.length) return null; const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
@@ -268,7 +310,24 @@ async function quotesV7(symbols, ttl) {
 }
 
 // ---------------- Analysis ----------------
+// Accepts a symbol OR a company name / old symbol ("tata steel", "TATAMOTORS"):
+// if Yahoo doesn't know it, look it up with Yahoo search and use the best match.
 async function analyze(rawSym, ex) {
+  const input = rawSym.trim();
+  const looksLikeSymbol = /^[A-Za-z0-9&\-.^]+$/.test(input);
+  if (looksLikeSymbol) {
+    try { return await analyzeCore(input, ex); }
+    catch (e) { if (!/404|nahi mila|data bahut kam/.test(e.message)) throw e; }
+  }
+  const found = await search(input.replace(/\.(NS|BO)$/i, ''));
+  const pick = found.find(f => f.ex === ex) || found[0];
+  if (!pick) throw new Error(`"${input}" naam ka koi NSE/BSE stock nahi mila. Spelling check karein ya search box ke suggestions me se chunein.`);
+  const res = await analyzeCore(pick.symbol, pick.ex);
+  res.resolvedFrom = input;
+  res.alternatives = found.filter((f, i) => f.symbol !== pick.symbol && found.findIndex(g => g.symbol === f.symbol) === i).slice(0, 5);
+  return res;
+}
+async function analyzeCore(rawSym, ex) {
   const base = rawSym.toUpperCase().trim().replace(/\.(NS|BO)$/, '');
   const sym = base + (ex === 'BO' ? '.BO' : '.NS');
   const now = Math.floor(Date.now() / 1000);
@@ -277,7 +336,7 @@ async function analyze(rawSym, ex) {
     'annualTotalAssets', 'annualCurrentLiabilities', 'annualDilutedEPS', 'annualCashDividendsPaid', 'annualCashAndCashEquivalents',
     'quarterlyTotalRevenue', 'quarterlyNetIncome', 'quarterlyOperatingIncome', 'quarterlyDilutedEPS'].join(',');
 
-  const [qsJ, tsJ, daily, weekly, monthly, m15, h1, nifty] = await Promise.all([
+  let [qsJ, tsJ, daily, weekly, monthly, m15, h1, nifty] = await Promise.all([
     yget(`https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(sym)}?modules=financialData,defaultKeyStatistics,summaryDetail,assetProfile,majorHoldersBreakdown,price,calendarEvents`, 5 * 60e3).catch(() => null),
     (async () => {
       const u = `https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(sym)}?type=${types}&period1=1420070400&period2=${now}`;
@@ -286,7 +345,19 @@ async function analyze(rawSym, ex) {
     candles(sym, '2y', '1d'), candles(sym, '5y', '1wk', 10 * 60e3), candles(sym, '10y', '1mo', 60 * 60e3),
     candles(sym, '5d', '15m'), candles(sym, '1mo', '60m'), candles('^NSEI', '2y', '1d', 10 * 60e3),
   ]);
-  if (!daily.length) throw new Error('Symbol nahi mila: ' + sym);
+  // Yahoo's BSE history is often sparse: use the same company's NSE history for charts and
+  // indicators, but keep the BSE price.
+  let historyFrom = null;
+  if (ex === 'BO' && daily.length < 100) {
+    const ns = base + '.NS';
+    const [d2, w2, mo2, q2, h2] = await Promise.all([candles(ns, '2y', '1d'), candles(ns, '5y', '1wk', 10 * 60e3), candles(ns, '10y', '1mo', 60 * 60e3), candles(ns, '5d', '15m'), candles(ns, '1mo', '60m')].map(p => p.catch(() => [])));
+    if (d2.length > daily.length) {
+      const bseMeta = daily.meta; d2.meta = { ...d2.meta, ...(bseMeta || {}) }; d2.divs = daily.divs?.length ? daily.divs : d2.divs;
+      daily = d2; weekly = w2.length ? w2 : weekly; monthly = mo2.length ? mo2 : monthly; m15 = q2.length ? q2 : m15; h1 = h2.length ? h2 : h1;
+      historyFrom = 'NSE';
+    }
+  }
+  if (daily.length < 30) throw new Error(`${sym} ka data bahut kam hai (${daily.length} din). NSE select karke try karein.`);
   let r = qsJ?.quoteSummary?.result?.[0];
   const limited = !r;
   if (!r) {
@@ -557,6 +628,38 @@ async function analyze(rawSym, ex) {
   // earnings date
   const ed = r.calendarEvents?.earnings?.earningsDate?.[0]?.raw;
 
+  // ---------- Chart Reader (aaj / hafta / mahina / saal) ----------
+  const istDay = t => new Date(t * 1000 + 19800e3).toISOString().slice(0, 10);
+  const lastSession = m15.length ? m15.filter(b => istDay(b.t) === istDay(last(m15).t)) : [];
+  const avgRange = daily.slice(-20).reduce((a, b) => a + (b.h - b.l), 0) / Math.min(20, daily.length);
+  const reader = {
+    frames: [
+      readTrend(lastSession.length >= 3 ? lastSession : daily.slice(-2), 0.4, 'Aaj (Day)'),
+      readTrend(daily.slice(-5), 1.5, 'Is Hafte (Week)'),
+      readTrend(daily.slice(-21), 3, 'Is Mahine (Month)'),
+      readTrend(weekly.length > 20 ? weekly.slice(-52) : daily.slice(-250), 10, 'Is Saal (Year)'),
+    ],
+    candle: readCandle(daily[daily.length - 1], daily[daily.length - 2], avgRange),
+    sessionDate: lastSession.length ? istDay(last(lastSession).t) : null,
+  };
+  // one-line summary in plain words
+  {
+    const [d, w, m, y] = reader.frames.map(f => f.trend);
+    const word = t => t === 'UP' ? 'upar' : t === 'DOWN' ? 'neeche' : 'ek range me';
+    let s = `Aaj stock ${word(d)}, is hafte ${word(w)}, is mahine ${word(m)} aur is saal ${word(y)} chal raha hai.`;
+    if (y === 'UP' && m === 'UP') s += ' Bada trend tezi ka hai — girawat par support dekhna samajhdari hai.';
+    else if (y === 'DOWN' && m === 'DOWN') s += ' Bada trend mandi ka hai — jaldbaazi me kharidna risky hai.';
+    else if (y === 'UP' && m === 'DOWN') s += ' Lambe samay me tezi hai par abhi correction (girawat) chal raha hai.';
+    else if (y === 'DOWN' && m === 'UP') s += ' Lambe samay me mandi thi, abhi recovery (upar aana) dikh rahi hai.';
+    else s += ' Saaf disha nahi hai — breakout ka intezaar karein.';
+    const nr = levels.resistance[0], ns = levels.support[0];
+    if (nr) s += ` Agla rukawat (resistance) ₹${nr.price.toFixed(1)} par hai`;
+    if (ns) s += `${nr ? ' aur' : ' Agla'} sahara (support) ₹${ns.price.toFixed(1)} par.`;
+    reader.summary = s;
+  }
+  const bar = b => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v });
+  const chartTF = { intraday: m15.map(bar), weekly: weekly.slice(-260).map(bar), monthly: monthly.map(bar) };
+
   // chart data
   const chart = daily.map((b, i) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v, s50: s50[i], s200: s200[i], e20: e20[i], bu: bb[i]?.up, bl: bb[i]?.lo, rsi: r14[i], macd: md.line[i], sig: md.sig[i], hist: md.hist[i] }));
 
@@ -578,7 +681,7 @@ async function analyze(rawSym, ex) {
       capexSeries: capexS, capex, rnd, rndPct: rnd && lv('annualTotalRevenue') ? rnd / lv('annualTotalRevenue') * 100 : null,
       revSeries: revS, niSeries: niS, qRev, qNi, ocfSeries: S('annualOperatingCashFlow'), fcfSeries: S('annualFreeCashFlow'),
     },
-    chart,
+    chart, chartTF, reader, historyFrom,
   };
 }
 
@@ -596,8 +699,107 @@ async function screener(ex) {
     wk52h: x.fiftyTwoWeekHigh, wk52l: x.fiftyTwoWeekLow,
   }));
 }
+// ---------------- Best Stock Finder ----------------
+// Scores Nifty 50 + Next 50 on Trend (40) + Momentum (30) + Fundamentals (30).
+// Rules-based ranking for research, not a buy recommendation.
+const NEXT50 = ['ABB', 'ADANIENSOL', 'ADANIGREEN', 'ADANIPOWER', 'AMBUJACEM', 'BAJAJHLDNG', 'BANKBARODA', 'BOSCHLTD', 'BPCL', 'BRITANNIA', 'CANBK', 'CGPOWER', 'CHOLAFIN',
+  'DABUR', 'DIVISLAB', 'DLF', 'DMART', 'GAIL', 'GODREJCP', 'HAVELLS', 'HINDZINC', 'ICICIGI', 'ICICIPRULI', 'INDHOTEL', 'IOC', 'IRFC', 'JINDALSTEL', 'JSWENERGY',
+  'LICI', 'LODHA', 'LTIM', 'MOTHERSON', 'NAUKRI', 'PFC', 'PIDILITIND', 'PNB', 'RECLTD', 'SHREECEM', 'SIEMENS', 'SOLARINDS', 'TATAPOWER', 'TORNTPHARM', 'TVSMOTOR',
+  'UNITDSPR', 'VBL', 'VEDL', 'ZYDUSLIFE', 'TMPV', 'TMCV', 'INDIGO'];
+const SECTOR_OF = Object.fromEntries(Object.entries(PEERS).flatMap(([s, list]) => list.map(x => [x, s])));
+let finderCache = null, finderRunning = null;
+async function scoreStock(sym, niftyC) {
+  const b = await candles(sym + '.NS', '1y', '1d', 15 * 60e3);
+  if (b.length < 120) return null;
+  const C = b.map(x => x.c), V = b.map(x => x.v), L = C.length - 1, price = b.meta?.regularMarketPrice ?? C[L];
+  const s50 = last(sma(C, 50)), s200 = C.length >= 200 ? last(sma(C, 200)) : null, r = last(rsi(C)), md = macd(C);
+  const hi52 = Math.max(...b.map(x => x.h)), lo52 = Math.min(...b.map(x => x.l));
+  const ret1m = pct(C[L], C[L - 21]), ret3m = pct(C[L], C[L - 63]), nret3m = niftyC.length > 63 ? pct(last(niftyC), niftyC[niftyC.length - 64]) : 0;
+  const volUp = V.slice(-20).reduce((a, x) => a + x, 0) / 20 > V.slice(-70, -20).reduce((a, x) => a + x, 0) / 50;
+  const month = readTrend(b.slice(-21), 3, 'm');
+  let F = {}; try { F = await fundLite(sym + '.NS'); } catch { }
+  const pe = F.ttmNI > 0 && F.shares ? price / (F.ttmNI / F.shares) : null;
+  const roe = F.ttmNI != null && F.equity > 0 ? F.ttmNI / F.equity * 100 : null;
+  const de = F.debt != null && F.equity > 0 ? F.debt / F.equity : null;
+  return { symbol: sym, name: b.meta?.shortName || b.meta?.longName || sym, sector: SECTOR_OF[sym] || null, price, chgPct: pct(C[L], C[L - 1]),
+    s50, s200, rsi: r, macdUp: md.line[L] > md.sig[L], hi52, lo52, fromHigh: pct(price, hi52), ret1m, ret3m, rs3m: ret3m - nret3m, volUp, monthTrend: month.trend,
+    pe, roe, de, profit: F.ttmNI, mcap: F.shares ? price * F.shares : null };
+}
+function finalizeScores(rows) {
+  // sector median P/E (within this universe) for the value check
+  const bySec = {}; rows.forEach(r => { if (r.sector && r.pe > 0) (bySec[r.sector] ||= []).push(r.pe); });
+  const secMed = Object.fromEntries(Object.entries(bySec).map(([s, a]) => [s, median(a)]));
+  const allMed = median(rows.map(r => r.pe));
+  for (const r of rows) {
+    const why = [], tags = []; let t = 0, m = 0, f = 0;
+    if (r.s200 && r.price > r.s200) { t += 10; why.push('200 DMA ke upar (lambi tezi)'); } else if (r.s200) why.push('⚠ 200 DMA ke neeche');
+    if (r.price > r.s50) t += 8;
+    if (r.s200 && r.s50 > r.s200) t += 8;
+    t += r.monthTrend === 'UP' ? 8 : r.monthTrend === 'SIDEWAYS' ? 4 : 0;
+    if (r.fromHigh > -10) { t += 6; why.push(`52W high se sirf ${Math.abs(r.fromHigh).toFixed(1)}% door`); }
+    if (r.rsi >= 50 && r.rsi <= 70) { m += 10; } else if ((r.rsi >= 40 && r.rsi < 50) || (r.rsi > 70 && r.rsi <= 78)) m += 5;
+    if (r.rs3m > 0) { m += Math.min(10, 4 + r.rs3m / 2); why.push(`3 mahine me Nifty se ${r.rs3m.toFixed(1)}% aage`); }
+    if (r.macdUp) m += 5;
+    if (r.volUp) { m += 5; why.push('Volume badh raha hai'); }
+    const med = (r.sector && secMed[r.sector]) || allMed;
+    if (r.roe > 15) { f += 10; why.push(`ROE ${r.roe.toFixed(0)}% (achha)`); } else if (r.roe > 10) f += 5;
+    if (r.pe > 0 && r.pe <= med) { f += 10; why.push(`P/E ${r.pe.toFixed(1)} — sector se sasta`); } else if (r.pe > 0 && r.pe <= med * 1.4) f += 5;
+    if (r.de != null && r.de < 1) f += 5;
+    if (r.profit > 0) f += 5;
+    r.trendScore = Math.round(t); r.momScore = Math.round(m); r.fundScore = Math.round(f); r.score = Math.round(t + m + f);
+    r.peerPE = med;
+    if (t >= 32) tags.push('Strong Uptrend'); if (r.fromHigh > -3 && r.volUp) tags.push('Breakout ke paas');
+    if (r.pe > 0 && r.pe <= med && r.roe > 15) tags.push('Value + Quality');
+    if (r.s200 && r.price > r.s200 && r.rsi < 45) tags.push('Uptrend me girawat (dip)');
+    if (r.rsi > 75) tags.push('Overbought'); if (r.s200 && r.price < r.s200 && r.monthTrend === 'DOWN') tags.push('Downtrend');
+    r.tags = tags; r.why = why.slice(0, 4);
+  }
+  const by = (k) => (a, b) => b[k] - a[k];
+  return {
+    updated: Date.now(), count: rows.length,
+    top: [...rows].sort(by('score')).slice(0, 10).map(r => r.symbol),
+    momentum: [...rows].sort((a, b) => (b.trendScore + b.momScore) - (a.trendScore + a.momScore)).slice(0, 10).map(r => r.symbol),
+    value: rows.filter(r => r.pe > 0 && r.pe <= r.peerPE && r.roe > 15).sort((a, b) => (b.fundScore + b.trendScore) - (a.fundScore + a.trendScore)).slice(0, 10).map(r => r.symbol),
+    dip: rows.filter(r => r.s200 && r.price > r.s200 && r.rsi < 45 && r.roe > 12).sort((a, b) => a.rsi - b.rsi).slice(0, 10).map(r => r.symbol),
+    weak: [...rows].sort((a, b) => a.score - b.score).slice(0, 10).map(r => r.symbol),
+    rows: rows.sort(by('score')),
+  };
+}
+async function computeFinder() {
+  const niftyC = (await candles('^NSEI', '1y', '1d', 15 * 60e3).catch(() => [])).map(b => b.c);
+  const list = [...new Set([...NIFTY50, ...NEXT50])], rows = [];
+  for (let i = 0; i < list.length; i += 8) {
+    const part = await Promise.all(list.slice(i, i + 8).map(s => scoreStock(s, niftyC).catch(() => null)));
+    rows.push(...part.filter(Boolean));
+  }
+  finderCache = finalizeScores(rows);
+  console.log(`[finder] scored ${rows.length} stocks`);
+  return finderCache;
+}
+async function finder() {
+  const fresh = finderCache && Date.now() - finderCache.updated < 15 * 60e3;
+  if (fresh) return finderCache;
+  if (!finderRunning) finderRunning = computeFinder().finally(() => { finderRunning = null; });
+  if (finderCache) return finderCache; // serve the older result while refreshing
+  return finderRunning;
+}
+setTimeout(() => finder().catch(e => console.log('[finder]', e.message)), 5000);
+
+// Search; if nothing matches (e.g. an old symbol like TATAMOTORS), retry with the words split
+// ("TATA MOTORS") and then with shorter prefixes so the user still gets suggestions.
 async function search(q) {
-  const j = await yget(`https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=12&newsCount=0`, 10 * 60e3);
+  const tries = [q];
+  if (/^[A-Za-z]{6,}$/.test(q)) {
+    for (const w of ['TATA', 'BAJAJ', 'ADANI', 'HINDUSTAN', 'HDFC', 'ICICI', 'BHARAT', 'INDIAN', 'MAHINDRA', 'RELIANCE', 'JSW', 'GODREJ'])
+      if (q.toUpperCase().startsWith(w) && q.length > w.length) tries.push(w + ' ' + q.slice(w.length));
+    for (let n = q.length - 2; n >= 5; n -= 2) tries.push(q.slice(0, n));
+  }
+  for (const t of tries) { const r = await searchOnce(t); if (r.length) return r; }
+  return [];
+}
+async function searchOnce(q) {
+  // search works without the Yahoo login, so it also works on Render
+  const j = await yget(`https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=15&newsCount=0`, 10 * 60e3, false);
   return (j.quotes || []).filter(x => /\.(NS|BO)$/.test(x.symbol) && x.quoteType === 'EQUITY').map(x => ({ symbol: x.symbol.replace(/\.(NS|BO)$/, ''), ex: x.symbol.endsWith('.BO') ? 'BO' : 'NS', name: x.shortname || x.longname }));
 }
 
@@ -645,6 +847,7 @@ http.createServer(async (req, res) => {
     if (u.pathname === '/api/analyze') return send(res, 200, await analyze(u.searchParams.get('symbol') || 'RELIANCE', u.searchParams.get('ex') || 'NS'));
     if (u.pathname === '/api/indices') return send(res, 200, await indices());
     if (u.pathname === '/api/screener') return send(res, 200, await screener(u.searchParams.get('ex') || 'NS'));
+    if (u.pathname === '/api/finder') return send(res, 200, await finder());
     if (u.pathname === '/api/stream') return stream(req, res, (u.searchParams.get('symbols') || '').split(',').map(s => s.trim()).filter(Boolean));
     if (u.pathname === '/api/search') return send(res, 200, await search(u.searchParams.get('q') || ''));
     const f = u.pathname === '/' ? 'index.html' : u.pathname.slice(1);
