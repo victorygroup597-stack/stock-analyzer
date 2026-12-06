@@ -1,0 +1,13 @@
+{
+  "name": "stock-analyzer",
+  "version": "1.0.0",
+  "description": "NSE / BSE stock analyzer: fundamentals, technicals, yearly growth, live panel",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

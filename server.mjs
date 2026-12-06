@@ -1,0 +1,519 @@
+// Stock Analyzer — NSE / BSE
+// Run: node server.mjs   then open http://localhost:3000
+// Data: Yahoo Finance (≈15 min delayed). No npm packages needed.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const PORT = process.env.PORT || 3000;
+const DIR = path.dirname(fileURLToPath(import.meta.url));
+const UA = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36' };
+
+// ---------------- Yahoo session (cookie + crumb) ----------------
+let session = null;
+async function getSession(force = false) {
+  if (session && !force && Date.now() - session.t < 30 * 60e3) return session;
+  const c = await fetch('https://fc.yahoo.com', { headers: UA, redirect: 'manual' });
+  const cookie = (c.headers.getSetCookie?.() || []).map(s => s.split(';')[0]).join('; ');
+  const crumb = await (await fetch('https://query2.finance.yahoo.com/v1/test/getcrumb', { headers: { ...UA, Cookie: cookie } })).text();
+  session = { cookie, crumb, t: Date.now() };
+  return session;
+}
+const cache = new Map();
+async function yget(url, ttl = 60e3, auth = true) {
+  const hit = cache.get(url);
+  if (hit && Date.now() - hit.t < ttl) return hit.v;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const s = auth ? await getSession(attempt > 0) : null;
+    const full = auth ? url + (url.includes('?') ? '&' : '?') + 'crumb=' + encodeURIComponent(s.crumb) : url;
+    const r = await fetch(full, { headers: auth ? { ...UA, Cookie: s.cookie } : UA });
+    if (r.status === 401 || r.status === 403) continue;
+    if (!r.ok) throw new Error(`Yahoo ${r.status}`);
+    const v = await r.json();
+    cache.set(url, { t: Date.now(), v });
+    return v;
+  }
+  throw new Error('Yahoo auth failed');
+}
+
+async function candles(sym, range, interval, ttl = 60e3) {
+  const j = await yget(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=${range}&interval=${interval}&includePrePost=false`, ttl, false);
+  const r = j.chart?.result?.[0];
+  if (!r || !r.timestamp) return [];
+  const q = r.indicators.quote[0];
+  const out = [];
+  for (let i = 0; i < r.timestamp.length; i++) {
+    if (q.close[i] == null || q.open[i] == null) continue;
+    out.push({ t: r.timestamp[i], o: q.open[i], h: q.high[i], l: q.low[i], c: q.close[i], v: q.volume[i] || 0 });
+  }
+  return out;
+}
+
+// ---------------- Indicators ----------------
+const last = a => a[a.length - 1];
+const sma = (a, n) => a.map((_, i) => i < n - 1 ? null : a.slice(i - n + 1, i + 1).reduce((x, y) => x + y, 0) / n);
+function ema(a, n) {
+  const k = 2 / (n + 1); const out = []; let p = null;
+  a.forEach((v, i) => {
+    if (v == null) { out.push(null); return; }
+    if (p == null) { if (i >= n - 1) { p = a.slice(i - n + 1, i + 1).reduce((x, y) => x + y, 0) / n; out.push(p); } else out.push(null); return; }
+    p = v * k + p * (1 - k); out.push(p);
+  });
+  return out;
+}
+function rsi(c, n = 14) {
+  const out = Array(c.length).fill(null); if (c.length <= n) return out;
+  let g = 0, l = 0;
+  for (let i = 1; i <= n; i++) { const d = c[i] - c[i - 1]; d > 0 ? g += d : l -= d; }
+  g /= n; l /= n; out[n] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+  for (let i = n + 1; i < c.length; i++) {
+    const d = c[i] - c[i - 1];
+    g = (g * (n - 1) + Math.max(d, 0)) / n; l = (l * (n - 1) + Math.max(-d, 0)) / n;
+    out[i] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+  }
+  return out;
+}
+function macd(c) {
+  const e12 = ema(c, 12), e26 = ema(c, 26);
+  const line = c.map((_, i) => e12[i] != null && e26[i] != null ? e12[i] - e26[i] : null);
+  const first = line.findIndex(v => v != null);
+  const sig = Array(first).fill(null).concat(ema(line.slice(first), 9));
+  return { line, sig, hist: line.map((v, i) => v != null && sig[i] != null ? v - sig[i] : null) };
+}
+function boll(c, n = 20, k = 2) {
+  const m = sma(c, n);
+  return c.map((_, i) => {
+    if (m[i] == null) return null;
+    const sl = c.slice(i - n + 1, i + 1); const sd = Math.sqrt(sl.reduce((s, x) => s + (x - m[i]) ** 2, 0) / n);
+    return { mid: m[i], up: m[i] + k * sd, lo: m[i] - k * sd, bw: (2 * k * sd) / m[i] };
+  });
+}
+function crossUpRecent(a, b, lookback = 3) {
+  for (let i = a.length - lookback; i < a.length; i++) if (i > 0 && a[i - 1] != null && b[i - 1] != null && a[i - 1] <= b[i - 1] && a[i] > b[i]) return true;
+  return false;
+}
+function swingLevels(bars, price, win = 5) {
+  const res = [], sup = [];
+  for (let i = win; i < bars.length - win; i++) {
+    const sl = bars.slice(i - win, i + win + 1);
+    if (bars[i].h === Math.max(...sl.map(b => b.h))) res.push(bars[i].h);
+    if (bars[i].l === Math.min(...sl.map(b => b.l))) sup.push(bars[i].l);
+  }
+  const all = [...res, ...sup].sort((a, b) => a - b);
+  // cluster levels within 1.5%
+  const clusters = [];
+  for (const v of all) { const c = last(clusters); if (c && (v - c.avg) / c.avg < 0.015) { c.n++; c.sum += v; c.avg = c.sum / c.n; } else clusters.push({ n: 1, sum: v, avg: v }); }
+  const lv = clusters.map(c => ({ price: c.avg, touches: c.n }));
+  return {
+    support: lv.filter(l => l.price < price).sort((a, b) => b.price - a.price).slice(0, 3),
+    resistance: lv.filter(l => l.price > price).sort((a, b) => a.price - b.price).slice(0, 3),
+  };
+}
+function toWeekly(bars) {
+  const out = []; let cur = null;
+  for (const b of bars) {
+    const d = new Date(b.t * 1000); const wk = Math.floor((d.getTime() / 864e5 + 3) / 7);
+    if (!cur || cur.wk !== wk) { cur && out.push(cur); cur = { wk, t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v }; }
+    else { cur.h = Math.max(cur.h, b.h); cur.l = Math.min(cur.l, b.l); cur.c = b.c; cur.v += b.v; }
+  }
+  cur && out.push(cur); return out;
+}
+function betaVs(stock, index) {
+  const m = new Map(index.map(b => [new Date(b.t * 1000).toISOString().slice(0, 10), b.c]));
+  const pairs = [];
+  for (let i = 1; i < stock.length; i++) {
+    const d0 = new Date(stock[i - 1].t * 1000).toISOString().slice(0, 10), d1 = new Date(stock[i].t * 1000).toISOString().slice(0, 10);
+    if (m.has(d0) && m.has(d1)) pairs.push([stock[i].c / stock[i - 1].c - 1, m.get(d1) / m.get(d0) - 1]);
+  }
+  const n = pairs.length; if (n < 30) return null;
+  const mx = pairs.reduce((s, p) => s + p[1], 0) / n, my = pairs.reduce((s, p) => s + p[0], 0) / n;
+  let cov = 0, vr = 0; for (const [y, x] of pairs) { cov += (x - mx) * (y - my); vr += (x - mx) ** 2; }
+  return cov / vr;
+}
+const pct = (a, b) => a != null && b ? (a / b - 1) * 100 : null;
+const cagr = (first, lastV, years) => first > 0 && lastV > 0 && years > 0 ? ((lastV / first) ** (1 / years) - 1) * 100 : null;
+const median = a => { const s = a.filter(x => x != null && isFinite(x) && x > 0).sort((x, y) => x - y); if (!s.length) return null; const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+
+// ---------------- Static maps ----------------
+const SECTOR_INDEX = {
+  'Technology': ['^CNXIT', 'Nifty IT'], 'Financial Services': ['^NSEBANK', 'Nifty Bank'], 'Consumer Cyclical': ['^CNXAUTO', 'Nifty Auto'],
+  'Healthcare': ['^CNXPHARMA', 'Nifty Pharma'], 'Consumer Defensive': ['^CNXFMCG', 'Nifty FMCG'], 'Basic Materials': ['^CNXMETAL', 'Nifty Metal'],
+  'Energy': ['^CNXENERGY', 'Nifty Energy'], 'Real Estate': ['^CNXREALTY', 'Nifty Realty'], 'Industrials': ['^CNXINFRA', 'Nifty Infra'],
+  'Utilities': ['^CNXENERGY', 'Nifty Energy'], 'Communication Services': ['^CNXMEDIA', 'Nifty Media'],
+};
+const PEERS = {
+  'Technology': ['TCS', 'INFY', 'HCLTECH', 'WIPRO', 'TECHM', 'LTIM', 'PERSISTENT', 'COFORGE'],
+  'Financial Services': ['HDFCBANK', 'ICICIBANK', 'KOTAKBANK', 'AXISBANK', 'SBIN', 'BAJFINANCE', 'INDUSINDBK', 'BAJAJFINSV'],
+  'Energy': ['RELIANCE', 'ONGC', 'BPCL', 'IOC', 'COALINDIA', 'GAIL', 'HINDPETRO'],
+  'Consumer Defensive': ['HINDUNILVR', 'ITC', 'NESTLEIND', 'BRITANNIA', 'DABUR', 'TATACONSUM', 'MARICO', 'GODREJCP'],
+  'Consumer Cyclical': ['MARUTI', 'M&M', 'BAJAJ-AUTO', 'EICHERMOT', 'HEROMOTOCO', 'TITAN', 'TVSMOTOR', 'TRENT'],
+  'Healthcare': ['SUNPHARMA', 'DRREDDY', 'CIPLA', 'DIVISLAB', 'APOLLOHOSP', 'LUPIN', 'ZYDUSLIFE'],
+  'Industrials': ['LT', 'SIEMENS', 'ABB', 'BEL', 'HAL', 'BHEL', 'CUMMINSIND', 'POLYCAB'],
+  'Basic Materials': ['TATASTEEL', 'JSWSTEEL', 'HINDALCO', 'ULTRACEMCO', 'GRASIM', 'ASIANPAINT', 'VEDL', 'PIDILITIND'],
+  'Utilities': ['NTPC', 'POWERGRID', 'TATAPOWER', 'ADANIPOWER', 'NHPC', 'JSWENERGY'],
+  'Communication Services': ['BHARTIARTL', 'IDEA', 'INDUSTOWER', 'TATACOMM'],
+  'Real Estate': ['DLF', 'GODREJPROP', 'OBEROIRLTY', 'PRESTIGE', 'LODHA', 'PHOENIXLTD'],
+};
+const NIFTY50 = ['ADANIENT', 'ADANIPORTS', 'APOLLOHOSP', 'ASIANPAINT', 'AXISBANK', 'BAJAJ-AUTO', 'BAJFINANCE', 'BAJAJFINSV', 'BEL', 'BHARTIARTL', 'CIPLA', 'COALINDIA', 'DRREDDY', 'EICHERMOT', 'ETERNAL', 'GRASIM', 'HCLTECH', 'HDFCBANK', 'HDFCLIFE', 'HEROMOTOCO', 'HINDALCO', 'HINDUNILVR', 'ICICIBANK', 'INDUSINDBK', 'INFY', 'ITC', 'JIOFIN', 'JSWSTEEL', 'KOTAKBANK', 'LT', 'M&M', 'MARUTI', 'NESTLEIND', 'NTPC', 'ONGC', 'POWERGRID', 'RELIANCE', 'SBILIFE', 'SBIN', 'SHRIRAMFIN', 'SUNPHARMA', 'TATACONSUM', 'TATASTEEL', 'TCS', 'TECHM', 'TITAN', 'TRENT', 'ULTRACEMCO', 'WIPRO', 'HAL'];
+
+async function quotes(symbols, ttl = 60e3) {
+  const out = [];
+  for (let i = 0; i < symbols.length; i += 50) {
+    const j = await yget(`https://query2.finance.yahoo.com/v7/finance/quote?symbols=${symbols.slice(i, i + 50).map(encodeURIComponent).join(',')}`, ttl);
+    out.push(...(j.quoteResponse?.result || []));
+  }
+  return out;
+}
+
+// ---------------- Analysis ----------------
+async function analyze(rawSym, ex) {
+  const base = rawSym.toUpperCase().trim().replace(/\.(NS|BO)$/, '');
+  const sym = base + (ex === 'BO' ? '.BO' : '.NS');
+  const now = Math.floor(Date.now() / 1000);
+  const types = ['annualTotalRevenue', 'annualNetIncome', 'annualEBIT', 'annualInterestExpense', 'annualFreeCashFlow', 'annualOperatingCashFlow',
+    'annualCapitalExpenditure', 'annualTotalDebt', 'annualStockholdersEquity', 'annualOperatingIncome', 'annualResearchAndDevelopment',
+    'annualTotalAssets', 'annualCurrentLiabilities', 'annualDilutedEPS', 'annualCashDividendsPaid', 'annualCashAndCashEquivalents',
+    'quarterlyTotalRevenue', 'quarterlyNetIncome', 'quarterlyOperatingIncome', 'quarterlyDilutedEPS'].join(',');
+
+  const [qsJ, tsJ, daily, weekly, monthly, m15, h1, nifty] = await Promise.all([
+    yget(`https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(sym)}?modules=financialData,defaultKeyStatistics,summaryDetail,assetProfile,majorHoldersBreakdown,price,calendarEvents`, 5 * 60e3),
+    yget(`https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(sym)}?type=${types}&period1=1420070400&period2=${now}`, 60 * 60e3).catch(() => null),
+    candles(sym, '2y', '1d'), candles(sym, '5y', '1wk', 10 * 60e3), candles(sym, '10y', '1mo', 60 * 60e3),
+    candles(sym, '5d', '15m'), candles(sym, '1mo', '60m'), candles('^NSEI', '2y', '1d', 10 * 60e3),
+  ]);
+  const r = qsJ.quoteSummary?.result?.[0];
+  if (!r || !daily.length) throw new Error('Symbol nahi mila: ' + sym);
+  const v = (o, k) => o?.[k]?.raw ?? (typeof o?.[k] === 'number' ? o[k] : null);
+  const fd = r.financialData || {}, ks = r.defaultKeyStatistics || {}, sd = r.summaryDetail || {}, pr = r.price || {}, ap = r.assetProfile || {}, mh = r.majorHoldersBreakdown || {};
+
+  // annual / quarterly series
+  const series = {};
+  for (const x of tsJ?.timeseries?.result || []) {
+    const t = x.meta.type[0];
+    series[t] = (x[t] || []).filter(Boolean).map(e => ({ d: e.asOfDate, v: e.reportedValue?.raw })).filter(e => e.v != null).sort((a, b) => a.d.localeCompare(b.d));
+  }
+  const S = k => series[k] || [];
+  const lv = k => last(S(k))?.v ?? null;
+  const yrs = k => S(k).length >= 2 ? (new Date(last(S(k)).d) - new Date(S(k)[0].d)) / (365.25 * 864e5) : 0;
+
+  const price = v(pr, 'regularMarketPrice') ?? last(daily).c;
+  const sector = ap.sector || null;
+  const pe = v(sd, 'trailingPE');
+
+  // Peer P/E
+  let peerPE = null, peers = [];
+  if (sector && PEERS[sector]) {
+    try {
+      const qs = await quotes(PEERS[sector].filter(p => p !== base).map(p => p + '.NS'));
+      peers = qs.map(q => ({ symbol: q.symbol.replace('.NS', ''), name: q.shortName, pe: q.trailingPE ?? null, pb: q.priceToBook ?? null, mcap: q.marketCap ?? null, chg: q.regularMarketChangePercent ?? null }));
+      peerPE = median(peers.map(p => p.pe));
+    } catch { /* ignore */ }
+  }
+
+  const ebit = lv('annualEBIT') ?? lv('annualOperatingIncome');
+  const equity = lv('annualStockholdersEquity');
+  const debt = lv('annualTotalDebt') ?? v(fd, 'totalDebt');
+  const capEmp = (lv('annualTotalAssets') && lv('annualCurrentLiabilities')) ? lv('annualTotalAssets') - lv('annualCurrentLiabilities') : (equity != null ? equity + (debt || 0) : null);
+  const roce = ebit != null && capEmp ? ebit / capEmp * 100 : null;
+  const roe = v(fd, 'returnOnEquity') != null ? v(fd, 'returnOnEquity') * 100 : null;
+  const de = v(fd, 'debtToEquity') != null ? v(fd, 'debtToEquity') / 100 : (debt != null && equity ? debt / equity : null);
+  const intExp = lv('annualInterestExpense');
+  const icr = ebit != null && intExp ? ebit / Math.abs(intExp) : null;
+  const revS = S('annualTotalRevenue'), niS = S('annualNetIncome');
+  const salesCagr = revS.length >= 2 ? cagr(revS[0].v, last(revS).v, yrs('annualTotalRevenue')) : null;
+  const profitCagr = niS.length >= 2 ? cagr(niS[0].v, last(niS).v, yrs('annualNetIncome')) : null;
+  const rising = arr => arr.length >= 2 && arr.every((x, i) => i === 0 || x.v >= arr[i - 1].v);
+  const opmS = S('annualOperatingIncome').map(o => { const rv = revS.find(x => x.d === o.d); return rv ? { d: o.d, v: o.v / rv.v * 100 } : null; }).filter(Boolean);
+  const qRev = S('quarterlyTotalRevenue'), qNi = S('quarterlyNetIncome');
+  const fcf = v(fd, 'freeCashflow') ?? lv('annualFreeCashFlow');
+  const ocf = v(fd, 'operatingCashflow') ?? lv('annualOperatingCashFlow');
+  const capex = lv('annualCapitalExpenditure');
+  const capexS = S('annualCapitalExpenditure').map(x => ({ d: x.d, v: Math.abs(x.v) }));
+  const rnd = lv('annualResearchAndDevelopment');
+  const promoter = v(mh, 'insidersPercentHeld') != null ? v(mh, 'insidersPercentHeld') * 100 : null;
+  const inst = v(mh, 'institutionsPercentHeld') != null ? v(mh, 'institutionsPercentHeld') * 100 : null;
+  const peg = v(ks, 'pegRatio');
+  const pb = v(ks, 'priceToBook');
+  // trailing (last 12 months paid) yield matches NSE/Screener; forward yield as fallback
+  const divY = v(sd, 'trailingAnnualDividendYield') > 0 ?v(sd, 'trailingAnnualDividendYield') * 100 : (v(sd, 'dividendYield') != null ? v(sd, 'dividendYield') * 100 : null);
+
+  const chk = (pass, warn) => pass == null ? 'na' : pass ? 'good' : (warn ? 'warn' : 'bad');
+  const fund = [
+    { group: 'Valuation', name: 'P/E Ratio', value: pe, fmt: 'x', rule: 'Peer median P/E se kam ya barabar', status: chk(pe != null && peerPE != null ? pe <= peerPE : null, pe != null && peerPE != null && pe <= peerPE * 1.2), extra: peerPE != null ? `Sector peer median P/E: ${peerPE.toFixed(1)}` : 'Peer P/E nahi mila' },
+    { group: 'Valuation', name: 'PEG Ratio', value: peg, fmt: 'x', rule: '< 1 = undervalued', status: chk(peg != null ? peg < 1 : null, peg != null && peg < 1.5) },
+    { group: 'Valuation', name: 'Price to Book (P/B)', value: pb, fmt: 'x', rule: 'Kam behtar (sector pe depend)', status: chk(pb != null ? pb < 3 : null, pb != null && pb < 6) },
+    { group: 'Profitability', name: 'ROCE (approx)', value: roce, fmt: '%', rule: '> 15%', status: chk(roce != null ? roce > 15 : null, roce != null && roce > 10), extra: 'EBIT ÷ (Total Assets − Current Liabilities)' },
+    { group: 'Profitability', name: 'ROE', value: roe, fmt: '%', rule: '> 15%', status: chk(roe != null ? roe > 15 : null, roe != null && roe > 10) },
+    { group: 'Profitability', name: 'Operating Margin (OPM)', value: v(fd, 'operatingMargins') != null ? v(fd, 'operatingMargins') * 100 : null, fmt: '%', rule: 'Stable / badhta hua', status: chk(opmS.length >= 2 ? last(opmS).v >= opmS[0].v - 1 : null, true), extra: opmS.length ? 'Saal-dar-saal: ' + opmS.map(o => o.d.slice(0, 4) + ': ' + o.v.toFixed(1) + '%').join(', ') : '' },
+    { group: 'Growth', name: `Sales CAGR (${Math.round(yrs('annualTotalRevenue'))}Y)`, value: salesCagr, fmt: '%', rule: '> 10% aur lagatar badhna', status: chk(salesCagr != null ? salesCagr > 10 && rising(revS) : null, salesCagr != null && salesCagr > 5), extra: rising(revS) ? 'Har saal sales badhi ✓' : 'Kisi saal sales giri' },
+    { group: 'Growth', name: `Profit CAGR (${Math.round(yrs('annualNetIncome'))}Y)`, value: profitCagr, fmt: '%', rule: '> 10% aur lagatar badhna', status: chk(profitCagr != null ? profitCagr > 10 && rising(niS) : null, profitCagr != null && profitCagr > 5), extra: rising(niS) ? 'Har saal profit badha ✓' : 'Kisi saal profit gira' },
+    { group: 'Growth', name: 'Quarterly Profit Growth (YoY)', value: v(ks, 'earningsQuarterlyGrowth') != null ? v(ks, 'earningsQuarterlyGrowth') * 100 : null, fmt: '%', rule: '> 0% (positive)', status: chk(v(ks, 'earningsQuarterlyGrowth') != null ? v(ks, 'earningsQuarterlyGrowth') > 0 : null) },
+    { group: 'Financial Health', name: 'Debt-to-Equity', value: de, fmt: 'x', rule: '< 1 (0 = best)', status: chk(de != null ? de < 1 : null, de != null && de < 1.5), extra: de != null && de < 0.05 ? 'Almost Debt-Free ✓' : '' },
+    { group: 'Financial Health', name: 'Interest Coverage', value: icr, fmt: 'x', rule: '> 3x', status: chk(icr != null ? icr > 3 : (de != null && de < 0.05 ? true : null), icr != null && icr > 1.5) },
+    { group: 'Financial Health', name: 'Free Cash Flow', value: fcf, fmt: 'cr', rule: 'Positive', status: chk(fcf != null ? fcf > 0 : null) },
+    { group: 'Financial Health', name: 'Operating Cash Flow', value: ocf, fmt: 'cr', rule: 'Positive', status: chk(ocf != null ? ocf > 0 : null) },
+    { group: 'Shareholding', name: 'Promoter / Insider Holding', value: promoter, fmt: '%', rule: '> 50%', status: chk(promoter != null ? promoter > 50 : null, promoter != null && promoter > 35), extra: 'Yahoo "insiders" = promoter proxy. Change / pledge ke liye NSE shareholding dekhein.' },
+    { group: 'Shareholding', name: 'FII + DII (Institutions, approx)', value: inst, fmt: '%', rule: 'Zyada / badhta hua = positive', status: chk(inst != null ? inst > 15 : null, inst != null && inst > 5), extra: 'Yahoo ka figure asli FII+DII se kam aata hai — exact ke liye NSE/Screener shareholding dekhein' },
+    { group: 'Shareholding', name: 'Pledged Shares', value: null, fmt: '', rule: '0% ideal', status: 'na', extra: 'Free data me nahi — NSE "Shareholding Pattern" ya Screener par check karein', link: `https://www.nseindia.com/get-quotes/equity?symbol=${encodeURIComponent(base)}` },
+    { group: 'Dividend', name: 'Dividend Yield', value: divY, fmt: '%', rule: '> 1% steady income', status: chk(divY != null ? divY > 1 : null, divY != null && divY > 0.3) },
+  ];
+
+  // ---------- Technicals ----------
+  const C = daily.map(b => b.c), V = daily.map(b => b.v);
+  const s20 = sma(C, 20), s50 = sma(C, 50), s200 = sma(C, 200), e20 = ema(C, 20), r14 = rsi(C), md = macd(C), bb = boll(C);
+  const avgVol20 = sma(V, 20);
+  const L = daily.length - 1;
+  const lb = daily[L], pb1 = daily[L - 1];
+  const volRatio = avgVol20[L - 1] ? lb.v / avgVol20[L - 1] : null;
+  const ranges = daily.slice(-7).map(b => b.h - b.l);
+  const nr7 = ranges.length === 7 && ranges[6] === Math.min(...ranges);
+  const nr7Prev = daily.length > 8 && (() => { const rr = daily.slice(-8, -1).map(b => b.h - b.l); return rr[6] === Math.min(...rr); })();
+  const nr7Breakout = nr7Prev && (lb.c > pb1.h || lb.c < pb1.l);
+  const hi20 = Math.max(...daily.slice(-21, -1).map(b => b.h)), lo20 = Math.min(...daily.slice(-21, -1).map(b => b.l));
+  const breakout = lb.c > hi20 && volRatio > 1.5, breakdown = lb.c < lo20 && volRatio > 1.5;
+  const body = Math.abs(lb.c - lb.o), rng = lb.h - lb.l || 1, lowerWick = Math.min(lb.o, lb.c) - lb.l, upperWick = lb.h - Math.max(lb.o, lb.c);
+  const hammer = lowerWick >= 2 * body && upperWick <= body && body / rng < 0.4;
+  const engulf = pb1.c < pb1.o && lb.c > lb.o && lb.c >= pb1.o && lb.o <= pb1.c;
+  const bwArr = bb.map(x => x?.bw).filter(x => x != null);
+  const bwNow = last(bwArr), bwRank = bwArr.slice(-120).filter(x => x < bwNow).length / Math.min(120, bwArr.length);
+  const levels = swingLevels(daily.slice(-250), price);
+  const P = { p: (pb1.h + pb1.l + pb1.c) / 3 }; P.r1 = 2 * P.p - pb1.l; P.s1 = 2 * P.p - pb1.h; P.r2 = P.p + (pb1.h - pb1.l); P.s2 = P.p - (pb1.h - pb1.l);
+  const beta = betaVs(daily.slice(-250), nifty);
+
+  // intraday (15m) — today only VWAP
+  let vwap = null, e9 = null, e15 = null, intraLast = null;
+  if (m15.length) {
+    const lastDay = new Date(last(m15).t * 1000 + 19800e3).toISOString().slice(0, 10);
+    const today = m15.filter(b => new Date(b.t * 1000 + 19800e3).toISOString().slice(0, 10) === lastDay);
+    let pv = 0, vv = 0; for (const b of today) { pv += (b.h + b.l + b.c) / 3 * b.v; vv += b.v; }
+    vwap = vv ? pv / vv : null;
+    const c15 = m15.map(b => b.c); e9 = last(ema(c15, 9)); e15 = last(ema(c15, 15)); intraLast = last(c15);
+  }
+  const rsiH = h1.length ? last(rsi(h1.map(b => b.c))) : null;
+
+  // weekly
+  const wC = weekly.map(b => b.c); const wBB = boll(wC); const wbw = wBB.map(x => x?.bw).filter(x => x != null);
+  const wSqueeze = wbw.length > 30 && wbw.slice(-6, -1).some(b => b <= Math.min(...wbw.slice(-52))) * 1;
+  const wBBnow = last(wBB); const wExpand = wbw.length > 2 && last(wbw) > wbw[wbw.length - 2] && last(wC) > (wBBnow?.mid ?? Infinity);
+  const wRsi = last(rsi(wC));
+
+  // sector momentum
+  let sectorInfo = null;
+  if (sector && SECTOR_INDEX[sector]) {
+    const [isym, iname] = SECTOR_INDEX[sector];
+    try {
+      const sb = await candles(isym, '2y', '1d', 10 * 60e3);
+      if (sb.length > 200) {
+        const sc = sb.map(b => b.c); const ss200 = last(sma(sc, 200)), ss50 = last(sma(sc, 50));
+        const ret3m = pct(last(sc), sc[sc.length - 64]); const nC = nifty.map(b => b.c); const n3m = pct(last(nC), nC[nC.length - 64]);
+        sectorInfo = { symbol: isym, name: iname, price: last(sc), above200: last(sc) > ss200, above50: last(sc) > ss50, ret3m, niftyRet3m: n3m };
+      }
+    } catch { /* ignore */ }
+  }
+  const stockRet3m = pct(last(C), C[C.length - 64]);
+  const niftyRet3m = pct(last(nifty.map(b => b.c)), nifty[nifty.length - 64]?.c);
+
+  const T = (name, pass, detail, warn) => ({ name, status: pass == null ? 'na' : pass ? 'good' : (warn ? 'warn' : 'bad'), detail });
+  const f2 = x => x == null ? '—' : (+x).toFixed(2);
+  const dailyTrend = [
+    T('Price VWAP ke upar (15m)', vwap != null ? intraLast > vwap : null, `Price ${f2(intraLast)} | VWAP ${f2(vwap)}`),
+    T('Price 9 & 15 EMA ke upar (15m)', e9 != null ? intraLast > e9 && intraLast > e15 : null, `9 EMA ${f2(e9)} | 15 EMA ${f2(e15)}`, intraLast > (e15 ?? Infinity)),
+    T('Hourly RSI > 60', rsiH != null ? rsiH > 60 : null, `RSI(1h) ${f2(rsiH)}`, rsiH > 50),
+    T('Volume avg se zyada', volRatio != null ? volRatio > 1.2 : null, `Aaj ka volume = ${f2(volRatio)}x (20-day avg)`, volRatio > 0.9),
+    T('Bullish candle (Hammer / Engulfing)', hammer || engulf || lb.c > lb.o, hammer ? 'Hammer pattern' : engulf ? 'Bullish Engulfing' : lb.c > lb.o ? 'Green candle (pattern nahi)' : 'Red candle', lb.c > lb.o),
+  ];
+  const weeklyTrend = [
+    T('Price 50-day SMA ke upar', s50[L] != null ? price > s50[L] : null, `50 SMA ${f2(s50[L])}`),
+    T('Price 20-day EMA ke upar', e20[L] != null ? price > e20[L] : null, `20 EMA ${f2(e20[L])}`),
+    T('MACD bullish (line > signal)', md.line[L] != null ? md.line[L] > md.sig[L] : null, `MACD ${f2(md.line[L])} | Signal ${f2(md.sig[L])}${crossUpRecent(md.line, md.sig) ? ' | 🔔 Fresh crossover (3 din me)' : ''}`),
+    T('Daily RSI 50–70 (healthy momentum)', r14[L] != null ? r14[L] >= 50 && r14[L] <= 70 : null, `RSI(14) ${f2(r14[L])}${r14[L] > 70 ? ' — Overbought' : r14[L] < 30 ? ' — Oversold' : ''}`, r14[L] > 70),
+    T('20-day breakout with volume', breakout ? true : breakdown ? false : null, breakout ? `Close ${f2(lb.c)} > 20D high ${f2(hi20)}, vol ${f2(volRatio)}x` : breakdown ? 'Breakdown with volume' : `Range ${f2(lo20)} – ${f2(hi20)} (no breakout)`),
+    T('Delivery % badh rahi hai', null, 'NSE free API band hai — NSE website par "Security-wise Delivery" dekhein'),
+  ];
+  const monthlyTrend = [
+    T('Price 200-day SMA ke upar', s200[L] != null ? price > s200[L] : null, `200 SMA ${f2(s200[L])} (${f2(pct(price, s200[L]))}% door)`),
+    T('Golden alignment (50 SMA > 200 SMA)', s200[L] != null ? s50[L] > s200[L] : null, s50[L] > s200[L] ? 'Golden Cross zone' : 'Death Cross zone'),
+    T('Weekly Bollinger squeeze → expansion', wSqueeze ? !!wExpand : null, wSqueeze ? (wExpand ? 'Squeeze ke baad upar expansion 🚀' : 'Squeeze chal raha hai — breakout ka wait') : 'Abhi squeeze nahi'),
+    T('Weekly RSI > 50', wRsi != null ? wRsi > 50 : null, `RSI(weekly) ${f2(wRsi)}`),
+    T('Sector index uptrend', sectorInfo ? sectorInfo.above200 && sectorInfo.above50 : null, sectorInfo ? `${sectorInfo.name}: ${sectorInfo.above200 ? '200 DMA ke upar' : '200 DMA ke neeche'}, 3M ${f2(sectorInfo.ret3m)}%` : 'Sector index nahi mila', sectorInfo?.above200),
+    T('Relative strength vs Nifty (3M)', stockRet3m != null && niftyRet3m != null ? stockRet3m > niftyRet3m : null, `Stock ${f2(stockRet3m)}% vs Nifty ${f2(niftyRet3m)}%`),
+  ];
+  const optionSetup = [
+    T('High Beta (> 1)', beta != null ? beta > 1 : null, `Beta (1Y vs Nifty) = ${f2(beta)}`, beta > 0.8),
+    T('NR7 (7-din ki sabse choti range)', nr7 || nr7Breakout ? true : null, nr7 ? 'Aaj NR7 — kal explosive move possible' : nr7Breakout ? 'Kal NR7 tha, aaj breakout/breakdown hua!' : 'NR7 nahi'),
+    T('Volume Shocker (≥ 2x avg)', volRatio != null ? volRatio >= 2 : null, `${f2(volRatio)}x of 20-day avg`, volRatio >= 1.5),
+    T('Trending (sideways nahi)', bwRank != null ? bwRank > 0.3 || breakout || breakdown : null, `Bollinger width percentile (6M): ${(bwRank * 100).toFixed(0)}%`, true),
+    T('Liquidity (avg volume > 10 lakh)', v(sd, 'averageVolume') != null ? v(sd, 'averageVolume') > 1e6 : null, `Avg volume: ${(v(sd, 'averageVolume') / 1e5).toFixed(1)} lakh`, v(sd, 'averageVolume') > 3e5),
+  ];
+  const direction = (() => {
+    let b = 0; if (price > s50[L]) b++; else b--; if (md.line[L] > md.sig[L]) b++; else b--; if (r14[L] > 55) b++; else if (r14[L] < 45) b--; if (vwap && intraLast > vwap) b++; else if (vwap) b--;
+    return b >= 2 ? 'CE (Bullish bias)' : b <= -2 ? 'PE (Bearish bias)' : 'Sideways — option buying avoid karein';
+  })();
+
+  const score = arr => { const s = arr.filter(x => x.status !== 'na'); if (!s.length) return null; return Math.round(s.reduce((a, x) => a + (x.status === 'good' ? 1 : x.status === 'warn' ? 0.5 : 0), 0) / s.length * 100); };
+
+  // ---------- Yearly increase (saal-dar-saal) ----------
+  // Every annual line is aligned on its fiscal year-end date; ratios are computed per year.
+  const yearly = (() => {
+    const dates = [...new Set(['annualTotalRevenue', 'annualNetIncome', 'annualStockholdersEquity'].flatMap(k => S(k).map(x => x.d)))].sort();
+    if (!dates.length) return null;
+    const at = (k, d) => S(k).find(x => x.d === d)?.v ?? null;
+    const div = (a, b) => a != null && b ? a / b : null;
+    // fiscal year-end share price from monthly candles (last close on/before year-end)
+    const priceAt = d => { const t = new Date(d).getTime() / 1000 + 86400; const b = monthly.filter(x => x.t <= t); return b.length ? last(b).c : null; };
+    const col = d => {
+      const rev = at('annualTotalRevenue', d), ni = at('annualNetIncome', d), op = at('annualOperatingIncome', d);
+      const ebitY = at('annualEBIT', d) ?? op, eq = at('annualStockholdersEquity', d), dbt = at('annualTotalDebt', d);
+      const ta = at('annualTotalAssets', d), cl = at('annualCurrentLiabilities', d), it = at('annualInterestExpense', d);
+      const eps = at('annualDilutedEPS', d), px = priceAt(d), ce = ta != null && cl != null ? ta - cl : (eq != null ? eq + (dbt || 0) : null);
+      return {
+        sales: rev, profit: ni, opProfit: op, opm: div(op, rev) != null ? div(op, rev) * 100 : null, npm: div(ni, rev) != null ? div(ni, rev) * 100 : null,
+        eps, price: px, pe: eps > 0 && px ? px / eps : null,
+        roe: div(ni, eq) != null ? div(ni, eq) * 100 : null, roce: div(ebitY, ce) != null ? div(ebitY, ce) * 100 : null,
+        de: div(dbt, eq), icr: it ? div(ebitY, Math.abs(it)) : null,
+        ocf: at('annualOperatingCashFlow', d), fcf: at('annualFreeCashFlow', d), capex: at('annualCapitalExpenditure', d) != null ? Math.abs(at('annualCapitalExpenditure', d)) : null,
+        dividend: at('annualCashDividendsPaid', d) != null ? Math.abs(at('annualCashDividendsPaid', d)) : null, equity: eq, debt: dbt,
+      };
+    };
+    const cols = dates.map(col);
+    // name, key, unit, whether "up" is good, whether to show YoY % (amounts) or point change (ratios)
+    const defs = [
+      ['Sales (Revenue)', 'sales', 'cr', true, 'pct'], ['Operating Profit', 'opProfit', 'cr', true, 'pct'], ['Net Profit', 'profit', 'cr', true, 'pct'],
+      ['EPS (₹)', 'eps', 'rs', true, 'pct'], ['Operating Margin (OPM)', 'opm', '%', true, 'pts'], ['Net Profit Margin', 'npm', '%', true, 'pts'],
+      ['ROE', 'roe', '%', true, 'pts'], ['ROCE', 'roce', '%', true, 'pts'], ['Debt-to-Equity', 'de', 'x', false, 'abs'],
+      ['Interest Coverage', 'icr', 'x', true, 'abs'], ['Operating Cash Flow', 'ocf', 'cr', true, 'pct'], ['Free Cash Flow', 'fcf', 'cr', true, 'pct'],
+      ['CapEx (expansion)', 'capex', 'cr', true, 'pct'], ['Dividend Paid', 'dividend', 'cr', true, 'pct'], ['Net Worth (Equity)', 'equity', 'cr', true, 'pct'],
+      ['Total Debt', 'debt', 'cr', false, 'pct'], ['Share Price (FY end)', 'price', 'rs', true, 'pct'], ['P/E (FY end)', 'pe', 'x', null, 'abs'],
+    ];
+    const rows = defs.map(([name, key, unit, upGood, mode]) => {
+      const vals = cols.map(c => c[key]);
+      const chg = vals.map((x, i) => {
+        if (i === 0 || x == null || vals[i - 1] == null) return null;
+        if (mode === 'pct') return vals[i - 1] !== 0 ? (x - vals[i - 1]) / Math.abs(vals[i - 1]) * 100 : null;
+        return x - vals[i - 1];
+      });
+      const known = chg.filter(x => x != null);
+      const ups = known.filter(x => upGood === false ? x < 0 : x > 0).length;
+      const n = vals.filter(x => x != null);
+      const growth = mode === 'pct' && n.length >= 2 && n[0] > 0 && last(n) > 0 ? cagr(n[0], last(n), n.length - 1) : null;
+      return { name, key, unit, upGood, mode, vals, chg, better: upGood == null ? null : ups, total: known.length, cagr: growth };
+    }).filter(r => r.vals.some(x => x != null));
+    const core = rows.filter(r => ['sales', 'profit', 'eps', 'ocf'].includes(r.key));
+    const sc = core.reduce((a, r) => a + r.better, 0), tot = core.reduce((a, r) => a + r.total, 0);
+    return { years: dates.map(d => d.slice(5, 7) === '03' ? 'FY' + d.slice(2, 4) : new Date(d).toLocaleString('en-US', { month: 'short' }) + ' ' + d.slice(0, 4)), dates, rows, consistency: tot ? Math.round(sc / tot * 100) : null };
+  })();
+
+  // quarterly (last 5 quarters) with YoY where the same quarter last year exists
+  const quarterly = (() => {
+    const ds = S('quarterlyTotalRevenue').map(x => x.d);
+    if (!ds.length) return null;
+    const at = (k, d) => S(k).find(x => x.d === d)?.v ?? null;
+    const rows = [['Sales', 'quarterlyTotalRevenue'], ['Operating Profit', 'quarterlyOperatingIncome'], ['Net Profit', 'quarterlyNetIncome'], ['EPS (₹)', 'quarterlyDilutedEPS']]
+      .map(([name, k]) => { const vals = ds.map(d => at(k, d)); return { name, unit: k.includes('EPS') ? 'rs' : 'cr', vals, chg: vals.map((x, i) => i && x != null && vals[i - 1] ? (x - vals[i - 1]) / Math.abs(vals[i - 1]) * 100 : null) }; })
+      .filter(r => r.vals.some(x => x != null));
+    return { quarters: ds.map(d => new Date(d).toLocaleString('en-US', { month: 'short' }) + ' ' + d.slice(2, 4)), rows };
+  })();
+
+  // earnings date
+  const ed = r.calendarEvents?.earnings?.earningsDate?.[0]?.raw;
+
+  // chart data
+  const chart = daily.map((b, i) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v, s50: s50[i], s200: s200[i], e20: e20[i], bu: bb[i]?.up, bl: bb[i]?.lo, rsi: r14[i], macd: md.line[i], sig: md.sig[i], hist: md.hist[i] }));
+
+  return {
+    symbol: base, yahoo: sym, exchange: ex === 'BO' ? 'BSE' : 'NSE', name: pr.longName || pr.shortName || base, sector, industry: ap.industry || null,
+    website: ap.website || null, summary: ap.longBusinessSummary || '', employees: ap.fullTimeEmployees || null,
+    price, change: v(pr, 'regularMarketChange'), changePct: v(pr, 'regularMarketChangePercent') != null ? v(pr, 'regularMarketChangePercent') * 100 : null,
+    marketState: pr.marketState, delayed: pr.exchangeDataDelayedBy, time: v(pr, 'regularMarketTime'),
+    open: v(pr, 'regularMarketOpen'), high: v(pr, 'regularMarketDayHigh'), low: v(pr, 'regularMarketDayLow'), prevClose: v(pr, 'regularMarketPreviousClose'),
+    volume: v(pr, 'regularMarketVolume'), mcap: v(pr, 'marketCap'), wk52h: v(sd, 'fiftyTwoWeekHigh'), wk52l: v(sd, 'fiftyTwoWeekLow'),
+    target: { mean: v(fd, 'targetMeanPrice'), high: v(fd, 'targetHighPrice'), low: v(fd, 'targetLowPrice'), analysts: v(fd, 'numberOfAnalystOpinions'), rec: fd.recommendationKey },
+    nextEarnings: ed || null,
+    fund, peers, peerPE, yearly, quarterly,
+    trends: { daily: dailyTrend, weekly: weeklyTrend, monthly: monthlyTrend, option: optionSetup },
+    scores: { fundamental: score(fund), daily: score(dailyTrend), weekly: score(weeklyTrend), monthly: score(monthlyTrend), option: score(optionSetup) },
+    direction,
+    levels, pivots: P, beta, rsi: r14[L], vwap,
+    future: {
+      capexSeries: capexS, capex, rnd, rndPct: rnd && lv('annualTotalRevenue') ? rnd / lv('annualTotalRevenue') * 100 : null,
+      revSeries: revS, niSeries: niS, qRev, qNi, ocfSeries: S('annualOperatingCashFlow'), fcfSeries: S('annualFreeCashFlow'),
+    },
+    chart,
+  };
+}
+
+async function indices() {
+  const list = [['^NSEI', 'NIFTY 50'], ['^BSESN', 'SENSEX'], ['^NSEBANK', 'BANK NIFTY'], ['^CNXIT', 'NIFTY IT'], ['^CNXAUTO', 'NIFTY AUTO'], ['^CNXPHARMA', 'NIFTY PHARMA'], ['^CNXFMCG', 'NIFTY FMCG'], ['^CNXMETAL', 'NIFTY METAL'], ['^CNXENERGY', 'NIFTY ENERGY'], ['^CNXREALTY', 'NIFTY REALTY'], ['^INDIAVIX', 'INDIA VIX']];
+  const q = await quotes(list.map(x => x[0]));
+  return list.map(([s, n]) => { const x = q.find(y => y.symbol === s); return x ? { symbol: s, name: n, price: x.regularMarketPrice, chg: x.regularMarketChange, chgPct: x.regularMarketChangePercent, above200: x.twoHundredDayAverage ? x.regularMarketPrice > x.twoHundredDayAverage : null } : null; }).filter(Boolean);
+}
+async function screener(ex) {
+  const suf = ex === 'BO' ? '.BO' : '.NS';
+  const q = await quotes(NIFTY50.map(s => s + suf));
+  return q.map(x => ({
+    symbol: x.symbol.replace(suf, ''), name: x.shortName, price: x.regularMarketPrice, chgPct: x.regularMarketChangePercent, pe: x.trailingPE ?? null, pb: x.priceToBook ?? null,
+    mcap: x.marketCap, vol: x.regularMarketVolume, avgVol: x.averageDailyVolume3Month, dma50: x.fiftyDayAverage, dma200: x.twoHundredDayAverage, divY: x.trailingAnnualDividendYield != null ? x.trailingAnnualDividendYield * 100 : null,
+    wk52h: x.fiftyTwoWeekHigh, wk52l: x.fiftyTwoWeekLow,
+  }));
+}
+async function search(q) {
+  const j = await yget(`https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=12&newsCount=0`, 10 * 60e3);
+  return (j.quotes || []).filter(x => /\.(NS|BO)$/.test(x.symbol) && x.quoteType === 'EQUITY').map(x => ({ symbol: x.symbol.replace(/\.(NS|BO)$/, ''), ex: x.symbol.endsWith('.BO') ? 'BO' : 'NS', name: x.shortname || x.longname }));
+}
+
+// ---------------- Live stream (har second) ----------------
+// One shared poller: every second it fetches all symbols any open panel is watching
+// (one batched request), then pushes each panel its own symbols over Server-Sent Events.
+const clients = new Set();
+let pollDelay = 1000, polling = false;
+async function pollLoop() {
+  if (polling) return; polling = true;
+  while (clients.size) {
+    const syms = [...new Set([...clients].flatMap(c => c.symbols))];
+    try {
+      const q = await quotes(syms, 900);
+      const map = new Map(q.map(x => [x.symbol, {
+        symbol: x.symbol, name: x.shortName, price: x.regularMarketPrice, chg: x.regularMarketChange, chgPct: x.regularMarketChangePercent,
+        high: x.regularMarketDayHigh, low: x.regularMarketDayLow, open: x.regularMarketOpen, prev: x.regularMarketPreviousClose,
+        vol: x.regularMarketVolume, avgVol: x.averageDailyVolume3Month, time: x.regularMarketTime, state: x.marketState,
+        bid: x.bid, ask: x.ask, wk52h: x.fiftyTwoWeekHigh, wk52l: x.fiftyTwoWeekLow,
+      }]));
+      const now = Date.now();
+      for (const c of clients) c.res.write(`data: ${JSON.stringify({ t: now, every: pollDelay, quotes: c.symbols.map(s => map.get(s)).filter(Boolean) })}\n\n`);
+      pollDelay = 1000;
+    } catch (e) {
+      // Yahoo rate-limit / network issue: slow down instead of hammering it
+      pollDelay = Math.min(pollDelay * 2, 15000);
+      for (const c of clients) c.res.write(`data: ${JSON.stringify({ t: Date.now(), every: pollDelay, error: e.message })}\n\n`);
+    }
+    await new Promise(r => setTimeout(r, pollDelay));
+  }
+  polling = false;
+}
+function stream(req, res, symbols) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  const c = { res, symbols: symbols.slice(0, 100) };
+  clients.add(c); req.on('close', () => clients.delete(c));
+  pollLoop();
+}
+
+// ---------------- HTTP ----------------
+const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); };
+http.createServer(async (req, res) => {
+  const u = new URL(req.url, 'http://x');
+  try {
+    if (u.pathname === '/api/analyze') return send(res, 200, await analyze(u.searchParams.get('symbol') || 'RELIANCE', u.searchParams.get('ex') || 'NS'));
+    if (u.pathname === '/api/indices') return send(res, 200, await indices());
+    if (u.pathname === '/api/screener') return send(res, 200, await screener(u.searchParams.get('ex') || 'NS'));
+    if (u.pathname === '/api/stream') return stream(req, res, (u.searchParams.get('symbols') || '').split(',').map(s => s.trim()).filter(Boolean));
+    if (u.pathname === '/api/search') return send(res, 200, await search(u.searchParams.get('q') || ''));
+    const f = u.pathname === '/' ? 'index.html' : u.pathname.slice(1);
+    const fp = path.join(DIR, 'public', path.normalize(f).replace(/^(\.\.[\\/])+/, ''));
+    if (fp.startsWith(path.join(DIR, 'public')) && fs.existsSync(fp) && fs.statSync(fp).isFile()) {
+      const ext = path.extname(fp); res.writeHead(200, { 'Content-Type': { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' }[ext] || 'application/octet-stream' });
+      return fs.createReadStream(fp).pipe(res);
+    }
+    res.writeHead(404); res.end('Not found');
+  } catch (e) { console.error(e); send(res, 500, { error: e.message }); }
+}).listen(PORT, () => console.log(`Stock Analyzer chal raha hai: http://localhost:${PORT}`));
