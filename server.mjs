@@ -11,14 +11,30 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 const UA = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36' };
 
 // ---------------- Yahoo session (cookie + crumb) ----------------
-let session = null;
+// Yahoo's fundamentals endpoints need a cookie + "crumb". Some cloud hosts get refused,
+// so we try a few cookie/crumb sources, and if all fail we remember that for 10 minutes
+// and the app falls back to the no-login chart endpoint (prices + technicals still work).
+let session = null, authBlockedUntil = 0;
+const NO_AUTH = process.env.YAHOO_NO_AUTH === '1'; // for testing the fallback locally
 async function getSession(force = false) {
+  if (NO_AUTH || Date.now() < authBlockedUntil) throw new Error('Yahoo auth failed');
   if (session && !force && Date.now() - session.t < 30 * 60e3) return session;
-  const c = await fetch('https://fc.yahoo.com', { headers: UA, redirect: 'manual' });
-  const cookie = (c.headers.getSetCookie?.() || []).map(s => s.split(';')[0]).join('; ');
-  const crumb = await (await fetch('https://query2.finance.yahoo.com/v1/test/getcrumb', { headers: { ...UA, Cookie: cookie } })).text();
-  session = { cookie, crumb, t: Date.now() };
-  return session;
+  for (const src of ['https://fc.yahoo.com', 'https://finance.yahoo.com/', 'https://www.yahoo.com/']) {
+    try {
+      const c = await fetch(src, { headers: { ...UA, Accept: 'text/html' }, redirect: 'manual' });
+      const cookie = (c.headers.getSetCookie?.() || []).map(s => s.split(';')[0]).join('; ');
+      if (!cookie) { console.log(`[yahoo] ${src} -> ${c.status}, no cookie`); continue; }
+      for (const host of ['query2', 'query1']) {
+        const r = await fetch(`https://${host}.finance.yahoo.com/v1/test/getcrumb`, { headers: { ...UA, Cookie: cookie } });
+        const crumb = (await r.text()).trim();
+        if (r.ok && crumb && crumb.length < 40 && !/[<\s]/.test(crumb)) { session = { cookie, crumb, t: Date.now() }; console.log(`[yahoo] session ok via ${src} / ${host}`); return session; }
+        console.log(`[yahoo] crumb ${host} via ${src} -> ${r.status} ${crumb.slice(0, 60)}`);
+      }
+    } catch (e) { console.log(`[yahoo] ${src} error ${e.message}`); }
+  }
+  authBlockedUntil = Date.now() + 10 * 60e3;
+  console.log('[yahoo] login blocked — using chart-only fallback for 10 min');
+  throw new Error('Yahoo auth failed');
 }
 const cache = new Map();
 async function yget(url, ttl = 60e3, auth = true) {
@@ -40,12 +56,43 @@ async function yget(url, ttl = 60e3, auth = true) {
 async function candles(sym, range, interval, ttl = 60e3) {
   const j = await yget(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=${range}&interval=${interval}&includePrePost=false`, ttl, false);
   const r = j.chart?.result?.[0];
-  if (!r || !r.timestamp) return [];
-  const q = r.indicators.quote[0];
   const out = [];
+  if (!r || !r.timestamp) { out.meta = r?.meta || null; return out; }
+  const q = r.indicators.quote[0];
   for (let i = 0; i < r.timestamp.length; i++) {
     if (q.close[i] == null || q.open[i] == null) continue;
     out.push({ t: r.timestamp[i], o: q.open[i], h: q.high[i], l: q.low[i], c: q.close[i], v: q.volume[i] || 0 });
+  }
+  out.meta = r.meta || null;
+  return out;
+}
+
+// Quote built from the no-login chart endpoint (used when Yahoo refuses the login).
+// Same field names as the /v7/quote endpoint; P/E, P/B, market cap are not available here.
+async function chartQuote(sym, ttl) {
+  const b = await candles(sym, '1y', '1d', ttl);
+  const m = b.meta; if (!m || !b.length) return null;
+  const C = b.map(x => x.c), V = b.map(x => x.v);
+  const lastBar = b[b.length - 1];
+  const price = m.regularMarketPrice ?? lastBar.c;
+  const todayIsLast = m.regularMarketTime && Math.abs(m.regularMarketTime - lastBar.t) < 86400;
+  const prev = todayIsLast && b.length > 1 ? b[b.length - 2].c : lastBar.c;
+  const avg = (a, n) => a.length >= n ? a.slice(-n).reduce((x, y) => x + y, 0) / n : null;
+  return {
+    symbol: sym, shortName: m.shortName || m.longName || sym, longName: m.longName,
+    regularMarketPrice: price, regularMarketChange: price - prev, regularMarketChangePercent: (price / prev - 1) * 100,
+    regularMarketDayHigh: m.regularMarketDayHigh ?? lastBar.h, regularMarketDayLow: m.regularMarketDayLow ?? lastBar.l, regularMarketOpen: todayIsLast ? lastBar.o : null,
+    regularMarketPreviousClose: prev, regularMarketVolume: m.regularMarketVolume ?? lastBar.v, regularMarketTime: m.regularMarketTime,
+    averageDailyVolume3Month: avg(V, 63), fiftyDayAverage: avg(C, 50), twoHundredDayAverage: avg(C, 200),
+    fiftyTwoWeekHigh: m.fiftyTwoWeekHigh ?? Math.max(...b.map(x => x.h)), fiftyTwoWeekLow: m.fiftyTwoWeekLow ?? Math.min(...b.map(x => x.l)),
+    trailingPE: null, priceToBook: null, marketCap: null, trailingAnnualDividendYield: null, _fallback: true,
+  };
+}
+async function chartQuotes(symbols, ttl) {
+  const out = [];
+  for (let i = 0; i < symbols.length; i += 10) {
+    const part = await Promise.all(symbols.slice(i, i + 10).map(s => chartQuote(s, ttl).catch(() => null)));
+    out.push(...part.filter(Boolean));
   }
   return out;
 }
@@ -158,6 +205,10 @@ const PEERS = {
 const NIFTY50 = ['ADANIENT', 'ADANIPORTS', 'APOLLOHOSP', 'ASIANPAINT', 'AXISBANK', 'BAJAJ-AUTO', 'BAJFINANCE', 'BAJAJFINSV', 'BEL', 'BHARTIARTL', 'CIPLA', 'COALINDIA', 'DRREDDY', 'EICHERMOT', 'ETERNAL', 'GRASIM', 'HCLTECH', 'HDFCBANK', 'HDFCLIFE', 'HEROMOTOCO', 'HINDALCO', 'HINDUNILVR', 'ICICIBANK', 'INDUSINDBK', 'INFY', 'ITC', 'JIOFIN', 'JSWSTEEL', 'KOTAKBANK', 'LT', 'M&M', 'MARUTI', 'NESTLEIND', 'NTPC', 'ONGC', 'POWERGRID', 'RELIANCE', 'SBILIFE', 'SBIN', 'SHRIRAMFIN', 'SUNPHARMA', 'TATACONSUM', 'TATASTEEL', 'TCS', 'TECHM', 'TITAN', 'TRENT', 'ULTRACEMCO', 'WIPRO', 'HAL'];
 
 async function quotes(symbols, ttl = 60e3) {
+  try { return await quotesV7(symbols, ttl); }
+  catch (e) { return chartQuotes(symbols, Math.max(ttl, 3000)); }
+}
+async function quotesV7(symbols, ttl) {
   const out = [];
   for (let i = 0; i < symbols.length; i += 50) {
     const j = await yget(`https://query2.finance.yahoo.com/v7/finance/quote?symbols=${symbols.slice(i, i + 50).map(encodeURIComponent).join(',')}`, ttl);
@@ -177,13 +228,29 @@ async function analyze(rawSym, ex) {
     'quarterlyTotalRevenue', 'quarterlyNetIncome', 'quarterlyOperatingIncome', 'quarterlyDilutedEPS'].join(',');
 
   const [qsJ, tsJ, daily, weekly, monthly, m15, h1, nifty] = await Promise.all([
-    yget(`https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(sym)}?modules=financialData,defaultKeyStatistics,summaryDetail,assetProfile,majorHoldersBreakdown,price,calendarEvents`, 5 * 60e3),
-    yget(`https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(sym)}?type=${types}&period1=1420070400&period2=${now}`, 60 * 60e3).catch(() => null),
+    yget(`https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(sym)}?modules=financialData,defaultKeyStatistics,summaryDetail,assetProfile,majorHoldersBreakdown,price,calendarEvents`, 5 * 60e3).catch(() => null),
+    (async () => {
+      const u = `https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(sym)}?type=${types}&period1=1420070400&period2=${now}`;
+      try { return await yget(u, 60 * 60e3); } catch { try { return await yget(u, 60 * 60e3, false); } catch { return null; } }
+    })(),
     candles(sym, '2y', '1d'), candles(sym, '5y', '1wk', 10 * 60e3), candles(sym, '10y', '1mo', 60 * 60e3),
     candles(sym, '5d', '15m'), candles(sym, '1mo', '60m'), candles('^NSEI', '2y', '1d', 10 * 60e3),
   ]);
-  const r = qsJ.quoteSummary?.result?.[0];
-  if (!r || !daily.length) throw new Error('Symbol nahi mila: ' + sym);
+  if (!daily.length) throw new Error('Symbol nahi mila: ' + sym);
+  let r = qsJ?.quoteSummary?.result?.[0];
+  const limited = !r;
+  if (!r) {
+    // Login refused: build the basics from the chart data so price + technicals still work.
+    const m = daily.meta || {}, L0 = daily.length - 1;
+    const todayIsLast = m.regularMarketTime && Math.abs(m.regularMarketTime - daily[L0].t) < 86400;
+    const px = m.regularMarketPrice ?? daily[L0].c, prev = todayIsLast && L0 ? daily[L0 - 1].c : daily[L0].c;
+    r = {
+      price: { regularMarketPrice: px, regularMarketChange: px - prev, regularMarketChangePercent: px / prev - 1, regularMarketOpen: todayIsLast ? daily[L0].o : null,
+        regularMarketDayHigh: m.regularMarketDayHigh, regularMarketDayLow: m.regularMarketDayLow, regularMarketPreviousClose: prev, regularMarketVolume: m.regularMarketVolume,
+        regularMarketTime: m.regularMarketTime, longName: m.longName, shortName: m.shortName, exchangeDataDelayedBy: 15 },
+      summaryDetail: { fiftyTwoWeekHigh: m.fiftyTwoWeekHigh, fiftyTwoWeekLow: m.fiftyTwoWeekLow, averageVolume: daily.slice(-63).reduce((a, b) => a + b.v, 0) / Math.min(63, daily.length) },
+    };
+  }
   const v = (o, k) => o?.[k]?.raw ?? (typeof o?.[k] === 'number' ? o[k] : null);
   const fd = r.financialData || {}, ks = r.defaultKeyStatistics || {}, sd = r.summaryDetail || {}, pr = r.price || {}, ap = r.assetProfile || {}, mh = r.majorHoldersBreakdown || {};
 
@@ -430,7 +497,7 @@ async function analyze(rawSym, ex) {
     volume: v(pr, 'regularMarketVolume'), mcap: v(pr, 'marketCap'), wk52h: v(sd, 'fiftyTwoWeekHigh'), wk52l: v(sd, 'fiftyTwoWeekLow'),
     target: { mean: v(fd, 'targetMeanPrice'), high: v(fd, 'targetHighPrice'), low: v(fd, 'targetLowPrice'), analysts: v(fd, 'numberOfAnalystOpinions'), rec: fd.recommendationKey },
     nextEarnings: ed || null,
-    fund, peers, peerPE, yearly, quarterly,
+    fund, peers, peerPE, yearly, quarterly, limited,
     trends: { daily: dailyTrend, weekly: weeklyTrend, monthly: monthlyTrend, option: optionSetup },
     scores: { fundamental: score(fund), daily: score(dailyTrend), weekly: score(weeklyTrend), monthly: score(monthlyTrend), option: score(optionSetup) },
     direction,
@@ -509,8 +576,11 @@ http.createServer(async (req, res) => {
     if (u.pathname === '/api/stream') return stream(req, res, (u.searchParams.get('symbols') || '').split(',').map(s => s.trim()).filter(Boolean));
     if (u.pathname === '/api/search') return send(res, 200, await search(u.searchParams.get('q') || ''));
     const f = u.pathname === '/' ? 'index.html' : u.pathname.slice(1);
-    const fp = path.join(DIR, 'public', path.normalize(f).replace(/^(\.\.[\\/])+/, ''));
-    if (fp.startsWith(path.join(DIR, 'public')) && fs.existsSync(fp) && fs.statSync(fp).isFile()) {
+    // Look in public/ first; also accept index.html uploaded next to server.mjs (common GitHub upload mistake).
+    let fp = path.join(DIR, 'public', path.normalize(f).replace(/^(\.\.[\\/])+/, ''));
+    if (!fs.existsSync(fp) && f === 'index.html') fp = path.join(DIR, 'public', 'index.html');
+    if (!fs.existsSync(fp) && f === 'index.html' && fs.existsSync(path.join(DIR, 'index.html'))) fp = path.join(DIR, 'index.html');
+    if ((fp.startsWith(path.join(DIR, 'public')) || fp === path.join(DIR, 'index.html')) && fs.existsSync(fp) && fs.statSync(fp).isFile()) {
       const ext = path.extname(fp); res.writeHead(200, { 'Content-Type': { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' }[ext] || 'application/octet-stream' });
       return fs.createReadStream(fp).pipe(res);
     }

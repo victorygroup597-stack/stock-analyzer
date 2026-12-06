@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stock Analyzer — NSE / BSE</title>
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--text:#e6edf3;--mut:#8b949e;--good:#3fb950;--bad:#f85149;--warn:#d29922;--acc:#58a6ff}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);font-size:14px}
+a{color:var(--acc)}header{display:flex;gap:16px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:10;flex-wrap:wrap}
+header h1{font-size:18px;margin:0}nav button{background:none;border:1px solid var(--line);color:var(--text);padding:6px 14px;border-radius:6px;cursor:pointer;margin-right:4px}
+nav button.on{background:var(--acc);color:#000;border-color:var(--acc)}
+.search{position:relative;flex:1;min-width:260px;display:flex;gap:6px}.search input{flex:1;padding:8px 12px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+.search select,.btn{padding:8px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--text);cursor:pointer}
+.sugg{position:absolute;top:38px;left:0;right:80px;background:var(--card);border:1px solid var(--line);border-radius:6px;display:none;max-height:320px;overflow:auto}
+.sugg div{padding:8px 12px;cursor:pointer}.sugg div:hover{background:#21262d}
+main{padding:20px;max-width:1400px;margin:auto}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+.card h3{margin:0 0 12px;font-size:15px}.grid{display:grid;gap:12px}.g2{grid-template-columns:repeat(auto-fit,minmax(420px,1fr))}
+.idx{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.idx div{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px}
+.idx b{display:block;font-size:12px;color:var(--mut)}.idx span{font-size:17px;font-weight:600}
+.up{color:var(--good)}.dn{color:var(--bad)}.mut{color:var(--mut)}
+table{width:100%;border-collapse:collapse}th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:left}th{color:var(--mut);font-weight:500;font-size:12px;cursor:pointer;white-space:nowrap}
+tbody tr:hover{background:#1c2128}td.num,th.num{text-align:right}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}.good{background:var(--good)}.bad{background:var(--bad)}.warn{background:var(--warn)}.na{background:#484f58}
+.scores{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.score{text-align:center;padding:12px;border-radius:8px;background:#0d1117;border:1px solid var(--line)}
+.score .n{font-size:28px;font-weight:700}.score .l{font-size:12px;color:var(--mut)}
+.head{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;align-items:flex-end}.head .p{font-size:30px;font-weight:700}
+.kv{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin-top:12px}.kv div{font-size:12px;color:var(--mut)}.kv b{display:block;color:var(--text);font-size:14px}
+.chk li{list-style:none;padding:7px 0;border-bottom:1px solid var(--line);display:flex;gap:8px}.chk{padding:0;margin:0}.chk .d{font-size:12px;color:var(--mut)}
+#chart{height:420px}#rsiC,#macdC{height:120px}.legend{font-size:12px;color:var(--mut);margin:6px 0}
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}.filters label{background:#0d1117;border:1px solid var(--line);padding:5px 10px;border-radius:20px;cursor:pointer;font-size:12px}
+.pill{display:inline-block;padding:4px 10px;border-radius:20px;font-weight:600}.note{font-size:12px;color:var(--mut);line-height:1.5}
+.loading{padding:40px;text-align:center;color:var(--mut)}details summary{cursor:pointer;color:var(--acc)}
+.bars{display:flex;align-items:flex-end;gap:6px;height:110px;margin-top:8px}.bars div{flex:1;background:var(--acc);border-radius:3px 3px 0 0;position:relative;min-height:2px}.bars span{position:absolute;bottom:-18px;left:0;right:0;text-align:center;font-size:10px;color:var(--mut)}
+.bars div.neg{background:var(--bad)}
+.srcs{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}.src{display:block;text-decoration:none;background:#0d1117;border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.src:hover{border-color:var(--acc)}.src b{display:block;margin-bottom:4px}.src span{font-size:12px;color:var(--mut)}
+</style>
+</head>
+<body>
+<header>
+  <h1>📈 Stock Analyzer</h1>
+  <nav><button id="tDash" class="on" onclick="show('dash')">Dashboard</button><button id="tLive" onclick="show('live')">🔴 Live Panel</button><button id="tStock" onclick="show('stock')">Stock Analysis</button></nav>
+  <div class="search">
+    <input id="q" placeholder="Stock ka naam ya symbol likhein (e.g. TCS, Reliance, HDFC)…" autocomplete="off">
+    <select id="ex"><option value="NS">NSE</option><option value="BO">BSE</option></select>
+    <button class="btn" onclick="go()">Analyze</button>
+    <div class="sugg" id="sugg"></div>
+  </div>
+</header>
+<main>
+  <section id="dash">
+    <div class="idx" id="idx"><div class="loading">Indices load ho rahe hain…</div></div>
+    <div class="card" style="margin-top:16px">
+      <h3>Nifty 50 Screener <span class="mut" style="font-weight:400">— kisi bhi row par click karke full analysis dekhein</span></h3>
+      <div class="filters">
+        <label><input type="checkbox" data-f="a200"> 200 DMA ke upar</label>
+        <label><input type="checkbox" data-f="a50"> 50 DMA ke upar</label>
+        <label><input type="checkbox" data-f="pe25"> P/E &lt; 25</label>
+        <label><input type="checkbox" data-f="pb3"> P/B &lt; 3</label>
+        <label><input type="checkbox" data-f="div1"> Dividend &gt; 1%</label>
+        <label><input type="checkbox" data-f="vol2"> Volume Shocker (≥2x)</label>
+        <label><input type="checkbox" data-f="near52"> 52W High ke 5% paas</label>
+      </div>
+      <div style="overflow:auto"><table id="scr"><thead><tr>
+        <th data-k="symbol">Symbol</th><th data-k="name">Naam</th><th class="num" data-k="price">Price</th><th class="num" data-k="chgPct">Change %</th>
+        <th class="num" data-k="pe">P/E</th><th class="num" data-k="pb">P/B</th><th class="num" data-k="mcap">M.Cap (₹ Cr)</th><th class="num" data-k="volx">Vol / Avg</th>
+        <th class="num" data-k="d200">vs 200DMA</th><th class="num" data-k="divY">Div %</th><th class="num" data-k="from52">52W High se</th>
+      </tr></thead><tbody><tr><td colspan="11" class="loading">Load ho raha hai…</td></tr></tbody></table></div>
+    </div>
+  </section>
+  <section id="live" style="display:none">
+    <div class="card">
+      <div class="head"><h3 style="margin:0">🔴 Live Share Panel <span class="mut" style="font-weight:400" id="liveStatus">— connect ho raha hai…</span></h3>
+        <div style="display:flex;gap:6px"><input id="addSym" placeholder="Symbol add karein (e.g. SBIN)" style="padding:7px 10px;border-radius:6px;border:1px solid var(--line);background:#0d1117;color:var(--text)">
+          <select id="addEx" class="btn"><option value="NS">NSE</option><option value="BO">BSE</option></select><button class="btn" onclick="addLive()">+ Add</button><button class="btn" onclick="resetLive()">Reset</button></div></div>
+      <div style="overflow:auto;margin-top:12px"><table id="liveT"><thead><tr><th>Symbol</th><th>Exch</th><th class="num">Price</th><th class="num">Change</th><th class="num">%</th><th class="num">Open</th><th class="num">Day High</th><th class="num">Day Low</th><th>Day Range</th><th class="num">Volume</th><th class="num">Vol / Avg</th><th class="num">Last trade</th><th></th></tr></thead><tbody></tbody></table></div>
+      <p class="note">Panel har 1 second me naya data mangta hai. Price tabhi badlega jab exchange par naya trade ho (market 9:15–3:30 IST, Mon–Fri). Yahoo ka NSE/BSE data ~15 min delayed ho sakta hai. Row par click karke full analysis dekhein.</p>
+    </div>
+  </section>
+  <section id="stock" style="display:none"><div class="loading">Upar search karke koi stock chunein.</div></section>
+  <p class="note">⚠️ Data Yahoo Finance se (≈15 min delayed). Ye sirf educational tool hai — SEBI registered advice nahi. Invest karne se pehle khud research karein.</p>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const fmt = (x, d = 2) => x == null || !isFinite(x) ? '—' : (+x).toLocaleString('en-IN', { maximumFractionDigits: d, minimumFractionDigits: d });
+const cr = x => x == null ? '—' : '₹' + fmt(x / 1e7, 0) + ' Cr';
+const cls = x => x > 0 ? 'up' : x < 0 ? 'dn' : '';
+const sc = n => n == null ? 'var(--mut)' : n >= 70 ? 'var(--good)' : n >= 45 ? 'var(--warn)' : 'var(--bad)';
+function show(t) { for (const [s, b] of [['dash', 'tDash'], ['live', 'tLive'], ['stock', 'tStock']]) { $('#' + s).style.display = t === s ? '' : 'none'; $('#' + b).classList.toggle('on', t === s); } }
+
+// ---------- live panel (Server-Sent Events, 1 sec) ----------
+const DEF_LIVE = ['^NSEI', '^BSESN', '^NSEBANK', 'RELIANCE.NS', 'TCS.NS', 'HDFCBANK.NS', 'ICICIBANK.NS', 'INFY.NS', 'SBIN.NS', 'BHARTIARTL.NS', 'ITC.NS', 'LT.NS', 'TCS.BO'];
+let liveSyms = JSON.parse(localStorage.getItem('liveSyms') || 'null') || DEF_LIVE, es = null, lastP = {}, stockSym = null;
+const exOf = s => s.startsWith('^') ? 'Index' : s.endsWith('.BO') ? 'BSE' : 'NSE';
+const bare = s => s.replace(/\.(NS|BO)$/, '');
+function saveLive() { localStorage.setItem('liveSyms', JSON.stringify(liveSyms)); connectLive(); }
+function addLive() { const v = $('#addSym').value.trim().toUpperCase(); if (!v) return; const s = v.startsWith('^') || /\.(NS|BO)$/.test(v) ? v : v + '.' + $('#addEx').value; if (!liveSyms.includes(s)) liveSyms.push(s); $('#addSym').value = ''; saveLive(); }
+function rmLive(s) { liveSyms = liveSyms.filter(x => x !== s); saveLive(); }
+function resetLive() { liveSyms = DEF_LIVE.slice(); saveLive(); }
+$('#addSym').addEventListener('keydown', e => { if (e.key === 'Enter') addLive(); });
+function connectLive() {
+  es && es.close();
+  const all = [...new Set([...liveSyms, ...(stockSym ? [stockSym] : [])])];
+  $('#liveT tbody').innerHTML = liveSyms.map(s => `<tr id="lv-${s}" style="cursor:pointer" onclick="if(!event.target.closest('button')&&!'${s}'.startsWith('^')){$('#ex').value='${s.endsWith('.BO') ? 'BO' : 'NS'}';openS('${bare(s)}')}"><td><b>${bare(s).replace('^', '')}</b></td><td class="mut">${exOf(s)}</td><td colspan="10" class="mut">…</td><td><button class="btn" style="padding:2px 8px" onclick="rmLive('${s}')">✕</button></td></tr>`).join('');
+  es = new EventSource('/api/stream?symbols=' + encodeURIComponent(all.join(',')));
+  es.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.error) { $('#liveStatus').textContent = `— ⚠️ ${m.error}, ${m.every / 1000}s me retry`; return; }
+    $('#liveStatus').innerHTML = `— 🟢 Live · update ${new Date(m.t).toLocaleTimeString('en-IN')} · har ${m.every / 1000}s`;
+    for (const q of m.quotes) {
+      const old = lastP[q.symbol]; lastP[q.symbol] = q.price;
+      const flash = old == null || old === q.price ? '' : q.price > old ? 'rgba(63,185,80,.35)' : 'rgba(248,81,73,.35)';
+      if (q.symbol === stockSym) updateStockLive(q, flash);
+      const tr = document.getElementById('lv-' + q.symbol); if (!tr) continue;
+      const pos = q.high > q.low ? (q.price - q.low) / (q.high - q.low) * 100 : 50;
+      tr.innerHTML = `<td><b>${bare(q.symbol).replace('^', '')}</b><div class="note">${q.name || ''}</div></td><td class="mut">${exOf(q.symbol)}</td>
+        <td class="num" style="font-weight:700;font-size:15px;transition:background .6s;background:${flash}">${fmt(q.price)}</td><td class="num ${cls(q.chg)}">${q.chg > 0 ? '+' : ''}${fmt(q.chg)}</td><td class="num ${cls(q.chgPct)}">${fmt(q.chgPct)}%</td>
+        <td class="num">${fmt(q.open)}</td><td class="num">${fmt(q.high)}</td><td class="num">${fmt(q.low)}</td>
+        <td style="min-width:110px"><div style="height:6px;background:#30363d;border-radius:3px;position:relative"><div style="position:absolute;left:calc(${pos}% - 4px);top:-2px;width:8px;height:10px;border-radius:2px;background:var(--acc)"></div></div></td>
+        <td class="num">${q.vol ? fmt(q.vol, 0) : '—'}</td><td class="num ${q.avgVol && q.vol / q.avgVol >= 2 ? 'up' : ''}">${q.avgVol && q.vol ? fmt(q.vol / q.avgVol) + 'x' : '—'}</td>
+        <td class="num mut">${q.time ? new Date(q.time * 1000).toLocaleTimeString('en-IN') : '—'}${q.state === 'REGULAR' ? ' 🟢' : ''}</td>
+        <td><button class="btn" style="padding:2px 8px" onclick="rmLive('${q.symbol}')">✕</button></td>`;
+      if (flash) setTimeout(() => { const c = tr.children[2]; if (c) c.style.background = ''; }, 700);
+    }
+  };
+  es.onerror = () => { $('#liveStatus').textContent = '— 🔴 Connection toota, dobara jud raha hai…'; };
+}
+function updateStockLive(q, flash) {
+  const el = $('#livePrice'); if (!el) return;
+  el.innerHTML = `₹${fmt(q.price)}`; el.style.background = flash; setTimeout(() => el.style.background = '', 700);
+  $('#liveChg').innerHTML = `${q.chg > 0 ? '▲' : '▼'} ${fmt(q.chg)} (${fmt(q.chgPct)}%)`; $('#liveChg').className = cls(q.chg);
+  $('#liveTime').textContent = `🔴 Live · last trade ${q.time ? new Date(q.time * 1000).toLocaleTimeString('en-IN') : '—'} · checked ${new Date().toLocaleTimeString('en-IN')}`;
+}
+
+// ---------- search ----------
+let st; $('#q').addEventListener('input', e => { clearTimeout(st); const v = e.target.value.trim(); if (v.length < 2) { $('#sugg').style.display = 'none'; return; }
+  st = setTimeout(async () => { const r = await fetch('/api/search?q=' + encodeURIComponent(v)).then(r => r.json()).catch(() => []);
+    $('#sugg').innerHTML = r.map(x => `<div data-s="${x.symbol}" data-e="${x.ex}"><b>${x.symbol}</b> <span class="mut">${x.ex === 'BO' ? 'BSE' : 'NSE'} · ${x.name || ''}</span></div>`).join('');
+    $('#sugg').style.display = r.length ? 'block' : 'none'; }, 250); });
+$('#sugg').addEventListener('click', e => { const d = e.target.closest('div[data-s]'); if (!d) return; $('#q').value = d.dataset.s; $('#ex').value = d.dataset.e; $('#sugg').style.display = 'none'; go(); });
+$('#q').addEventListener('keydown', e => { if (e.key === 'Enter') { $('#sugg').style.display = 'none'; go(); } });
+document.addEventListener('click', e => { if (!e.target.closest('.search')) $('#sugg').style.display = 'none'; });
+
+// ---------- dashboard ----------
+async function loadIdx() {
+  const r = await fetch('/api/indices').then(r => r.json()).catch(() => []);
+  $('#idx').innerHTML = r.map(x => `<div><b>${x.name}</b><span>${fmt(x.price)}</span> <small class="${cls(x.chg)}">${x.chg > 0 ? '▲' : '▼'} ${fmt(x.chg)} (${fmt(x.chgPct)}%)</small><br><small class="mut">${x.above200 == null ? '' : x.above200 ? '200DMA ke upar ✓' : '200DMA ke neeche ✗'}</small></div>`).join('') || '<div>Indices nahi mile</div>';
+}
+let scr = [], sortK = 'mcap', sortD = -1;
+async function loadScr() {
+  scr = (await fetch('/api/screener?ex=' + $('#ex').value).then(r => r.json()).catch(() => [])).map(x => ({ ...x, volx: x.avgVol ? x.vol / x.avgVol : null, d200: x.dma200 ? (x.price / x.dma200 - 1) * 100 : null, from52: x.wk52h ? (x.price / x.wk52h - 1) * 100 : null }));
+  drawScr();
+}
+function drawScr() {
+  const f = [...document.querySelectorAll('.filters input:checked')].map(i => i.dataset.f);
+  const rows = scr.filter(x => (!f.includes('a200') || x.price > x.dma200) && (!f.includes('a50') || x.price > x.dma50) && (!f.includes('pe25') || (x.pe && x.pe < 25)) && (!f.includes('pb3') || (x.pb && x.pb < 3)) && (!f.includes('div1') || x.divY > 1) && (!f.includes('vol2') || x.volx >= 2) && (!f.includes('near52') || x.from52 > -5))
+    .sort((a, b) => { const A = a[sortK], B = b[sortK]; if (A == null) return 1; if (B == null) return -1; return (A > B ? 1 : A < B ? -1 : 0) * sortD; });
+  $('#scr tbody').innerHTML = rows.map(x => `<tr style="cursor:pointer" onclick="openS('${x.symbol}')"><td><b>${x.symbol}</b></td><td class="mut">${x.name || ''}</td><td class="num">${fmt(x.price)}</td><td class="num ${cls(x.chgPct)}">${fmt(x.chgPct)}%</td><td class="num">${fmt(x.pe, 1)}</td><td class="num">${fmt(x.pb, 1)}</td><td class="num">${fmt(x.mcap / 1e7, 0)}</td><td class="num ${x.volx >= 2 ? 'up' : ''}">${fmt(x.volx)}x</td><td class="num ${cls(x.d200)}">${fmt(x.d200, 1)}%</td><td class="num">${fmt(x.divY)}</td><td class="num">${fmt(x.from52, 1)}%</td></tr>`).join('') || '<tr><td colspan="11" class="mut">Koi stock filter se match nahi hua</td></tr>';
+}
+document.querySelectorAll('.filters input').forEach(i => i.onchange = drawScr);
+document.querySelectorAll('#scr th').forEach(th => th.onclick = () => { const k = th.dataset.k; sortD = sortK === k ? -sortD : -1; sortK = k; drawScr(); });
+$('#ex').onchange = loadScr;
+function openS(s) { $('#q').value = s; go(); }
+
+// ---------- stock analysis ----------
+async function go() {
+  const s = $('#q').value.trim(); if (!s) return; show('stock');
+  $('#stock').innerHTML = `<div class="loading">⏳ ${s} ka analysis ho raha hai (fundamentals + technicals + trends)…</div>`;
+  const d = await fetch(`/api/analyze?symbol=${encodeURIComponent(s)}&ex=${$('#ex').value}`).then(r => r.json()).catch(e => ({ error: e.message }));
+  if (d.error) { $('#stock').innerHTML = `<div class="card">❌ ${d.error}<br><span class="mut">Symbol check karein (NSE ke liye e.g. TCS, BSE ke liye bhi wahi symbol e.g. TCS + BSE select karein).</span></div>`; return; }
+  render(d);
+}
+const vf = (v, f) => v == null ? '—' : f === '%' ? fmt(v) + '%' : f === 'x' ? fmt(v) : f === 'cr' ? cr(v) : fmt(v);
+const list = arr => `<ul class="chk">${arr.map(t => `<li><span class="dot ${t.status}"></span><div><div>${t.name}</div><div class="d">${t.detail || ''}</div></div></li>`).join('')}</ul>`;
+function bars(series, label) {
+  if (!series || series.length < 2) return '<div class="mut">Data nahi</div>';
+  const mx = Math.max(...series.map(x => Math.abs(x.v)));
+  return `<div class="legend">${label}</div><div class="bars" style="margin-bottom:22px">${series.map(x => `<div class="${x.v < 0 ? 'neg' : ''}" style="height:${Math.abs(x.v) / mx * 100}%" title="${x.d}: ${cr(x.v)}"><span>${x.d.slice(2, 7)}</span></div>`).join('')}</div>`;
+}
+// ---------- Yearly increase section ----------
+const uv = (x, u) => x == null ? '—' : u === 'cr' ? fmt(x / 1e7, 0) : u === '%' ? fmt(x, 1) + '%' : u === 'rs' ? fmt(x) : fmt(x, 2);
+function chgCell(c, mode, upGood) {
+  if (c == null) return '';
+  const good = upGood == null ? null : upGood ? c > 0 : c < 0;
+  const col = good == null ? 'var(--mut)' : good ? 'var(--good)' : 'var(--bad)';
+  const txt = mode === 'pct' ? fmt(c, 1) + '%' : mode === 'pts' ? fmt(c, 1) + ' pts' : fmt(c, 2);
+  return `<div style="font-size:11px;color:${col}">${c > 0 ? '▲' : c < 0 ? '▼' : '•'} ${c > 0 ? '+' : ''}${txt}</div>`;
+}
+function yearlyHTML(d) {
+  const Y = d.yearly; if (!Y) return '<div class="card"><h3>📆 Yearly Increase</h3><div class="mut">Is company ka saalana data nahi mila.</div></div>';
+  const groups = [['💰 Growth (badhna chahiye)', ['sales', 'opProfit', 'profit', 'eps']], ['📈 Margins & Returns', ['opm', 'npm', 'roe', 'roce']],
+    ['🏦 Karza & Cash Flow', ['de', 'icr', 'ocf', 'fcf', 'capex', 'dividend', 'equity', 'debt']], ['🏷 Price & Valuation', ['price', 'pe']]];
+  const row = r => `<tr><td>${r.name}${r.unit === 'cr' ? ' <span class="mut" style="font-size:11px">(₹ Cr)</span>' : ''}</td>
+    ${r.vals.map((v, i) => `<td class="num"><b>${uv(v, r.unit)}</b>${chgCell(r.chg[i], r.mode, r.upGood)}</td>`).join('')}
+    <td class="num">${r.cagr != null ? `<b class="${cls(r.upGood === false ? -r.cagr : r.cagr)}">${fmt(r.cagr, 1)}%</b>` : '—'}</td>
+    <td>${r.better == null || !r.total ? '<span class="mut">—</span>' : `<span class="dot ${r.better === r.total ? 'good' : r.better >= r.total / 2 ? 'warn' : 'bad'}"></span>${r.better}/${r.total} saal ${r.upGood === false ? 'kam hua' : 'badha'}`}</td></tr>`;
+  const Q = d.quarterly;
+  const c = Y.consistency;
+  return `<div class="card"><h3>📆 Yearly Increase — saal-dar-saal badhotari</h3>
+    <div class="mut" style="margin-bottom:10px">Consistency score (Sales, Net Profit, EPS, Cash Flow kitne saal badhe):
+      <span class="pill" style="background:${sc(c)};color:#000">${c ?? '—'}%</span>
+      ${c >= 80 ? ' — lagatar badh rahi company ✓' : c >= 50 ? ' — zyada saal badhi, kuch saal giri' : c != null ? ' — growth consistent nahi hai' : ''}</div>
+    <div style="overflow:auto"><table><thead><tr><th>Parameter</th>${Y.years.map(y => `<th class="num">${y}</th>`).join('')}<th class="num">CAGR</th><th>Trend</th></tr></thead><tbody>
+      ${groups.map(([g, keys]) => { const rs = Y.rows.filter(r => keys.includes(r.key)); return rs.length ? `<tr><td colspan="${Y.years.length + 3}" style="color:var(--acc);font-weight:600;padding-top:14px">${g}</td></tr>` + rs.map(row).join('') : ''; }).join('')}
+    </tbody></table></div>
+    ${Q && Q.rows.length ? `<h4 style="margin:20px 0 6px">Quarterly (har quarter, pichle quarter se badlav)</h4><div style="overflow:auto"><table><thead><tr><th>Parameter</th>${Q.quarters.map(q => `<th class="num">${q}</th>`).join('')}</tr></thead><tbody>
+      ${Q.rows.map(r => `<tr><td>${r.name}${r.unit === 'cr' ? ' <span class="mut" style="font-size:11px">(₹ Cr)</span>' : ''}</td>${r.vals.map((v, i) => `<td class="num"><b>${uv(v, r.unit)}</b>${chgCell(r.chg[i], 'pct', true)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : ''}
+    <p class="note">▲ hara = achha badlav, ▼ laal = bura (Debt aur D/E me kam hona achha hai). Ratios (OPM, ROE, ROCE) me badlav "pts" (percentage points) me hai. CAGR = pehle se aakhri saal tak saalana growth.
+    Yahoo se lagbhag 4 saal ka data milta hai. Promoter / FII / DII ka saal-dar-saal badlav aur 10 saal ka data <a target="_blank" href="https://www.screener.in/company/${encodeURIComponent(d.symbol)}/consolidated/#shareholding">Screener ↗</a> par dekhein.</p></div>`;
+}
+function render(d) {
+  const S = d.scores, ed = d.nextEarnings ? new Date(d.nextEarnings * 1000).toLocaleDateString('en-IN') : null;
+  const groups = [...new Set(d.fund.map(f => f.group))];
+  const enc = encodeURIComponent(d.symbol);
+  $('#stock').innerHTML = `
+  ${d.limited ? `<div class="card" style="border-color:var(--warn)">⚠️ <b>Limited mode:</b> Yahoo is waqt is server ko fundamentals (P/E, ROE, promoter holding, analyst target) nahi de raha. Price, chart, technicals, trends aur S/R sahi chal rahe hain${d.yearly ? '; saalana data mil gaya hai' : ''}. Fundamentals ke liye neeche Screener / NSE links dekhein, ya thodi der baad refresh karein.</div>` : ''}
+  <div class="card">
+    <div class="head"><div><div class="mut">${d.exchange}: ${d.symbol} · ${d.sector || ''} · ${d.industry || ''}</div><h2 style="margin:4px 0">${d.name}</h2>
+      <span class="p" id="livePrice" style="transition:background .6s;border-radius:6px;padding:0 4px">₹${fmt(d.price)}</span> <span id="liveChg" class="${cls(d.change)}" style="font-size:16px">${d.change > 0 ? '▲' : '▼'} ${fmt(d.change)} (${fmt(d.changePct)}%)</span>
+      <div class="mut" style="font-size:12px">${d.marketState === 'REGULAR' ? '🟢 Market open' : '⚪ Market closed'} · ${d.delayed || 15} min delayed · <span id="liveTime">${d.time ? new Date(d.time * 1000).toLocaleString('en-IN') : ''}</span></div></div>
+      <div style="text-align:right"><div class="mut">Option Buyer Bias</div><span class="pill" style="background:${d.direction.startsWith('CE') ? 'var(--good)' : d.direction.startsWith('PE') ? 'var(--bad)' : 'var(--warn)'};color:#000">${d.direction}</span>
+      ${ed ? `<div class="mut" style="margin-top:6px">📅 Next results: <b style="color:var(--text)">${ed}</b></div>` : ''}</div></div>
+    <div class="kv"><div>Open<b>${fmt(d.open)}</b></div><div>High / Low<b>${fmt(d.high)} / ${fmt(d.low)}</b></div><div>Prev Close<b>${fmt(d.prevClose)}</b></div><div>Volume<b>${fmt(d.volume, 0)}</b></div>
+      <div>Market Cap<b>${cr(d.mcap)}</b></div><div>52W High / Low<b>${fmt(d.wk52h)} / ${fmt(d.wk52l)}</b></div><div>Beta (vs Nifty)<b>${fmt(d.beta)}</b></div><div>RSI (14)<b>${fmt(d.rsi, 1)}</b></div>
+      <div>Analyst Target<b>${d.target.mean ? '₹' + fmt(d.target.mean) + ` (${d.target.analysts})` : '—'}</b></div><div>Analyst View<b>${(d.target.rec || '—').toUpperCase()}</b></div></div>
+  </div>
+  <div class="card"><h3>🔗 Data Sources — ${d.symbol} ko har jagah check karein</h3>
+    <div class="srcs">
+      ${[
+        ['Yahoo Finance', `https://finance.yahoo.com/quote/${encodeURIComponent(d.yahoo)}/`, 'Is website ka data yahin se aata hai: price, chart, fundamentals'],
+        ['NSE India', `https://www.nseindia.com/get-quotes/equity?symbol=${enc}`, 'Official: delivery %, shareholding, pledge, corporate actions'],
+        ['NSE Option Chain', `https://www.nseindia.com/option-chain`, 'OI, PCR, IV — CE/PE ke liye'],
+        ['BSE India', `https://www.bseindia.com/`, 'Official BSE quote, announcements, annual reports (search: ' + d.symbol + ')'],
+        ['Screener.in', `https://www.screener.in/company/${enc}/consolidated/`, 'Exact ROCE / ROE, 10 saal ka P&L, promoter / FII / DII trend'],
+        ['Google Finance', `https://www.google.com/finance/quote/${enc}:${d.exchange === 'BSE' ? 'BOM' : 'NSE'}`, 'Quick price, news, P/E'],
+      ].map(([n, u, t]) => `<a class="src" href="${u}" target="_blank" rel="noopener"><b>${n} ↗</b><span>${t}</span></a>`).join('')}
+    </div>
+    <p class="note">NSE, BSE, Screener aur Google Finance apna data automated tools ko dene ki ijazat nahi dete, isliye inke buttons seedha unki official website kholte hain. Upar wale numbers inse milake dekh sakte hain.</p></div>
+  <div class="card"><h3>Overall Scores</h3><div class="scores">
+    ${[['Fundamental', S.fundamental], ['Daily Trend (Intraday)', S.daily], ['Weekly Trend (Swing)', S.weekly], ['Monthly Trend (Positional)', S.monthly], ['Option Buying Setup', S.option]].map(([l, n]) => `<div class="score"><div class="n" style="color:${sc(n)}">${n ?? '—'}</div><div class="l">${l}</div></div>`).join('')}
+  </div><p class="note">🟢 Pass &nbsp; 🟡 Theek-thaak &nbsp; 🔴 Fail &nbsp; ⚪ Data nahi. Score = pass parameters ka % (jinka data mila).</p></div>
+
+  ${yearlyHTML(d)}
+  <div class="card"><h3>Chart (Daily) — Candles, 20 EMA, 50 / 200 SMA, Bollinger Bands</h3>
+    <div class="legend"><span style="color:#d29922">━ 20 EMA</span> &nbsp; <span style="color:#58a6ff">━ 50 SMA</span> &nbsp; <span style="color:#bc8cff">━ 200 SMA</span> &nbsp; <span style="color:#8b949e">┅ Bollinger</span> &nbsp; <span style="color:#3fb950">— Support</span> &nbsp; <span style="color:#f85149">— Resistance</span></div>
+    <div id="chart"></div><div class="legend">RSI (14) — 70 overbought / 30 oversold</div><div id="rsiC"></div><div class="legend">MACD (12, 26, 9)</div><div id="macdC"></div></div>
+
+  <div class="grid g2">
+    <div class="card"><h3>📊 Fundamental Parameters</h3><table><thead><tr><th></th><th>Parameter</th><th class="num">Value</th><th>Rule</th></tr></thead><tbody>
+      ${groups.map(g => `<tr><td colspan="4" style="color:var(--acc);font-weight:600;padding-top:14px">${g}</td></tr>` + d.fund.filter(f => f.group === g).map(f => `<tr><td><span class="dot ${f.status}"></span></td><td>${f.name}${f.extra ? `<div class="note">${f.extra}${f.link ? ` <a href="${f.link}" target="_blank">NSE ↗</a>` : ''}</div>` : ''}</td><td class="num"><b>${vf(f.value, f.fmt)}</b></td><td class="mut" style="font-size:12px">${f.rule}</td></tr>`).join('')).join('')}
+    </tbody></table></div>
+    <div>
+      <div class="card"><h3>📍 Support & Resistance</h3><table><tbody>
+        ${d.levels.resistance.slice().reverse().map(l => `<tr><td class="dn">Resistance</td><td class="num">₹${fmt(l.price)}</td><td class="mut">${l.touches} touch · ${fmt((l.price / d.price - 1) * 100, 1)}% upar</td></tr>`).join('')}
+        <tr><td><b>Current</b></td><td class="num"><b>₹${fmt(d.price)}</b></td><td class="mut">VWAP ${fmt(d.vwap)}</td></tr>
+        ${d.levels.support.map(l => `<tr><td class="up">Support</td><td class="num">₹${fmt(l.price)}</td><td class="mut">${l.touches} touch · ${fmt((1 - l.price / d.price) * 100, 1)}% neeche</td></tr>`).join('')}
+      </tbody></table>
+      <div class="legend" style="margin-top:10px">Pivot Points (aaj ke liye): S2 ${fmt(d.pivots.s2)} · S1 ${fmt(d.pivots.s1)} · <b>P ${fmt(d.pivots.p)}</b> · R1 ${fmt(d.pivots.r1)} · R2 ${fmt(d.pivots.r2)}</div></div>
+      <div class="card"><h3>⏱ Daily Trend — Intraday / 1-2 din (15m & 1h)</h3>${list(d.trends.daily)}</div>
+    </div>
+  </div>
+  <div class="grid g2">
+    <div class="card"><h3>📅 Weekly Trend — Swing (1-4 hafte)</h3>${list(d.trends.weekly)}</div>
+    <div class="card"><h3>🗓 Monthly Trend — Positional (1-6 mahine)</h3>${list(d.trends.monthly)}</div>
+  </div>
+  <div class="grid g2">
+    <div class="card"><h3>⚡ Option Buying Setup (CE / PE)</h3>${list(d.trends.option)}
+      <p class="note" style="margin-top:12px"><b>Option Chain (OI, PCR, IV, Greeks, OI Build-up):</b> NSE apna data automated tools ko nahi deta, isliye ye live yahan nahi aa sakta. Seedha dekhein:
+      <a href="https://www.nseindia.com/option-chain" target="_blank">NSE Option Chain ↗</a> · <a href="https://www.nseindia.com/get-quotes/derivatives?symbol=${enc}" target="_blank">${d.symbol} Derivatives ↗</a></p>
+      <details><summary>Option buying rules (yaad rakhein)</summary><ul class="note">
+        <li>Max CE OI = resistance, Max PE OI = support. PCR &gt; 1 bullish, &lt; 0.7 bearish.</li>
+        <li>Delta 0.40–0.60 wala ATM / halka ITM strike lein. OTM avoid karein (Theta decay tez).</li>
+        <li>Long build-up (Price↑ OI↑) → CE · Short build-up (Price↓ OI↑) → PE · Short covering (Price↑ OI↓) → fast CE move.</li>
+        <li>IV low ho tab kharidein; result/news se pehle IV spike hota hai (Vega).</li>
+        <li>Sideways market me CE/PE dono me loss — sirf breakout + volume par trade.</li></ul></details></div>
+    <div class="card"><h3>🏢 Sector Peers (P/E comparison)</h3>
+      <div class="mut" style="margin-bottom:8px">${d.symbol} P/E: <b style="color:var(--text)">${fmt(d.fund[0].value, 1)}</b> · Peer median: <b style="color:var(--text)">${fmt(d.peerPE, 1)}</b></div>
+      <table><thead><tr><th>Peer</th><th class="num">P/E</th><th class="num">P/B</th><th class="num">M.Cap</th><th class="num">Aaj</th></tr></thead><tbody>
+      ${d.peers.map(p => `<tr style="cursor:pointer" onclick="openS('${p.symbol}')"><td><b>${p.symbol}</b></td><td class="num">${fmt(p.pe, 1)}</td><td class="num">${fmt(p.pb, 1)}</td><td class="num">${cr(p.mcap)}</td><td class="num ${cls(p.chg)}">${fmt(p.chg)}%</td></tr>`).join('') || '<tr><td colspan="5" class="mut">Peers nahi mile</td></tr>'}</tbody></table></div>
+  </div>
+  <div class="card"><h3>🚀 Futuristic Stock — Growth & Business Quality</h3>
+    <div class="grid g2">
+      <div>${bars(d.future.revSeries, 'Annual Sales (Revenue)')}${bars(d.future.niSeries, 'Annual Net Profit')}</div>
+      <div>${bars(d.future.qNi, 'Quarterly Net Profit')}${bars(d.future.capexSeries, 'CapEx (naye plant / expansion me kharch)')}</div>
+    </div>
+    <div class="kv"><div>Latest CapEx<b>${cr(d.future.capex ? Math.abs(d.future.capex) : null)}</b></div><div>R&D Spend<b>${d.future.rnd ? cr(d.future.rnd) + ` (${fmt(d.future.rndPct, 1)}% of sales)` : '—'}</b></div><div>Employees<b>${d.employees ? fmt(d.employees, 0) : '—'}</b></div></div>
+    <h4 style="margin:18px 0 6px">Qualitative checklist (khud padhkar tick karein)</h4>
+    <ul class="note" style="line-height:1.9">
+      <li>☐ <b>Sector Tailwinds</b> — kya demand aage tezi se badhegi? (Infra, Renewable, Defence, Tech, Govt push)</li>
+      <li>☐ <b>Economic Moat</b> — brand, pricing power, monopoly ya distribution jo copy na ho sake</li>
+      <li>☐ <b>Management & Governance</b> — clean track record, smart capital allocation</li>
+      <li>☐ <b>CapEx</b> — naye plants / capacity expansion (upar ka chart dekhein)</li>
+      <li>☐ <b>Innovation / R&D</b> — revenue ka hissa R&D me</li>
+      <li>☐ <b>Catalysts</b> — aane wale results ${ed ? `(${ed})` : ''}, orders, policy</li>
+    </ul>
+    <p class="note">📄 Annual Report & Investor Presentation: <a target="_blank" href="https://www.nseindia.com/get-quotes/equity?symbol=${enc}">NSE ↗</a> · <a target="_blank" href="https://www.screener.in/company/${enc}/consolidated/">Screener ↗</a> · <a target="_blank" href="https://www.bseindia.com/">BSE ↗</a> ${d.website ? `· <a target="_blank" href="${d.website}">Company website ↗</a>` : ''}</p>
+    <details><summary>Business summary</summary><p class="note">${d.summary}</p></details>
+  </div>`;
+  drawChart(d);
+  stockSym = d.yahoo; connectLive();
+}
+function drawChart(d) {
+  if (!window.LightweightCharts) { $('#chart').innerHTML = '<div class="mut">Chart library load nahi hui (internet check karein)</div>'; return; }
+  const opt = h => ({ autoSize: true, layout: { background: { color: '#161b22' }, textColor: '#8b949e' }, grid: { vertLines: { color: '#21262d' }, horzLines: { color: '#21262d' } }, timeScale: { borderColor: '#30363d' }, rightPriceScale: { borderColor: '#30363d' }, crosshair: { mode: 0 } });
+  const c1 = LightweightCharts.createChart($('#chart'), opt(420));
+  const T = x => x.t + 19800;
+  const cs = c1.addCandlestickSeries({ upColor: '#3fb950', downColor: '#f85149', borderVisible: false, wickUpColor: '#3fb950', wickDownColor: '#f85149' });
+  cs.setData(d.chart.map(x => ({ time: T(x), open: x.o, high: x.h, low: x.l, close: x.c })));
+  const vol = c1.addHistogramSeries({ priceFormat: { type: 'volume' }, priceScaleId: 'v' }); c1.priceScale('v').applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+  vol.setData(d.chart.map(x => ({ time: T(x), value: x.v, color: x.c >= x.o ? '#3fb95055' : '#f8514955' })));
+  const line = (k, color, style = 0) => { const s = c1.addLineSeries({ color, lineWidth: 1, lineStyle: style, priceLineVisible: false, lastValueVisible: false }); s.setData(d.chart.filter(x => x[k] != null).map(x => ({ time: T(x), value: x[k] }))); };
+  line('e20', '#d29922'); line('s50', '#58a6ff'); line('s200', '#bc8cff'); line('bu', '#8b949e', 2); line('bl', '#8b949e', 2);
+  d.levels.support.forEach(l => cs.createPriceLine({ price: l.price, color: '#3fb950', lineWidth: 1, lineStyle: 1, title: 'S' }));
+  d.levels.resistance.forEach(l => cs.createPriceLine({ price: l.price, color: '#f85149', lineWidth: 1, lineStyle: 1, title: 'R' }));
+  const c2 = LightweightCharts.createChart($('#rsiC'), opt(120)); const rs = c2.addLineSeries({ color: '#d29922', lineWidth: 1 });
+  rs.setData(d.chart.filter(x => x.rsi != null).map(x => ({ time: T(x), value: x.rsi }))); rs.createPriceLine({ price: 70, color: '#f85149', lineStyle: 2 }); rs.createPriceLine({ price: 30, color: '#3fb950', lineStyle: 2 });
+  const c3 = LightweightCharts.createChart($('#macdC'), opt(120));
+  c3.addHistogramSeries({ priceLineVisible: false }).setData(d.chart.filter(x => x.hist != null).map(x => ({ time: T(x), value: x.hist, color: x.hist >= 0 ? '#3fb95088' : '#f8514988' })));
+  const ml = c3.addLineSeries({ color: '#58a6ff', lineWidth: 1, priceLineVisible: false }); ml.setData(d.chart.filter(x => x.macd != null).map(x => ({ time: T(x), value: x.macd })));
+  const sl = c3.addLineSeries({ color: '#d29922', lineWidth: 1, priceLineVisible: false }); sl.setData(d.chart.filter(x => x.sig != null).map(x => ({ time: T(x), value: x.sig })));
+  const n = d.chart.length; [c1, c2, c3].forEach(c => c.timeScale().setVisibleLogicalRange({ from: n - 180, to: n }));
+  // sync scroll
+  const charts = [c1, c2, c3]; charts.forEach(c => c.timeScale().subscribeVisibleLogicalRangeChange(r => { if (!r) return; charts.forEach(o => o !== c && o.timeScale().setVisibleLogicalRange(r)); }));}
+loadIdx(); loadScr(); setInterval(loadIdx, 60000); connectLive();
+</script>
+</body>
+</html>
