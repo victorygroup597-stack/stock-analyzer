@@ -14,18 +14,34 @@ const UA = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKi
 // Yahoo's fundamentals endpoints need a cookie + "crumb". Some cloud hosts get refused,
 // so we try a few cookie/crumb sources, and if all fail we remember that for 10 minutes
 // and the app falls back to the no-login chart endpoint (prices + technicals still work).
-let session = null, authBlockedUntil = 0;
+let session = null, authBlockedUntil = 0, sessionPending = null;
 const NO_AUTH = process.env.YAHOO_NO_AUTH === '1'; // for testing the fallback locally
+
+// Every Yahoo request gets a time limit (a hung request used to freeze the page forever),
+// and at most 12 run at once so Yahoo doesn't throttle the server.
+let active = 0; const waiting = [];
+async function tfetch(url, opts = {}, ms = 8000) {
+  if (active >= 12) await new Promise(r => waiting.push(r));
+  active++;
+  try { return await fetch(url, { ...opts, signal: AbortSignal.timeout(ms) }); }
+  catch (e) { throw new Error(e.name === 'TimeoutError' ? 'Yahoo ne time par jawab nahi diya' : e.message); }
+  finally { active--; waiting.shift()?.(); }
+}
 async function getSession(force = false) {
   if (NO_AUTH || Date.now() < authBlockedUntil) throw new Error('Yahoo auth failed');
   if (session && !force && Date.now() - session.t < 30 * 60e3) return session;
-  for (const src of ['https://fc.yahoo.com', 'https://finance.yahoo.com/', 'https://www.yahoo.com/']) {
+  // only one login attempt at a time; everyone else waits for its result
+  if (!sessionPending) sessionPending = login().finally(() => { sessionPending = null; });
+  return sessionPending;
+}
+async function login() {
+  for (const src of ['https://fc.yahoo.com', 'https://finance.yahoo.com/']) {
     try {
-      const c = await fetch(src, { headers: { ...UA, Accept: 'text/html' }, redirect: 'manual' });
+      const c = await tfetch(src, { headers: { ...UA, Accept: 'text/html' }, redirect: 'manual' }, 5000);
       const cookie = (c.headers.getSetCookie?.() || []).map(s => s.split(';')[0]).join('; ');
       if (!cookie) { console.log(`[yahoo] ${src} -> ${c.status}, no cookie`); continue; }
       for (const host of ['query2', 'query1']) {
-        const r = await fetch(`https://${host}.finance.yahoo.com/v1/test/getcrumb`, { headers: { ...UA, Cookie: cookie } });
+        const r = await tfetch(`https://${host}.finance.yahoo.com/v1/test/getcrumb`, { headers: { ...UA, Cookie: cookie } }, 5000);
         const crumb = (await r.text()).trim();
         if (r.ok && crumb && crumb.length < 40 && !/[<\s]/.test(crumb)) { session = { cookie, crumb, t: Date.now() }; console.log(`[yahoo] session ok via ${src} / ${host}`); return session; }
         console.log(`[yahoo] crumb ${host} via ${src} -> ${r.status} ${crumb.slice(0, 60)}`);
@@ -36,14 +52,22 @@ async function getSession(force = false) {
   console.log('[yahoo] login blocked — using chart-only fallback for 10 min');
   throw new Error('Yahoo auth failed');
 }
-const cache = new Map();
+const cache = new Map(), inflight = new Map();
 async function yget(url, ttl = 60e3, auth = true) {
   const hit = cache.get(url);
   if (hit && Date.now() - hit.t < ttl) return hit.v;
+  // the same URL requested twice at once (e.g. finder + a user) is fetched only once
+  const key = url + '|' + auth;
+  if (inflight.has(key)) return inflight.get(key);
+  const p = ygetFetch(url, auth).finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
+async function ygetFetch(url, auth) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const s = auth ? await getSession(attempt > 0) : null;
     const full = auth ? url + (url.includes('?') ? '&' : '?') + 'crumb=' + encodeURIComponent(s.crumb) : url;
-    const r = await fetch(full, { headers: auth ? { ...UA, Cookie: s.cookie } : UA });
+    const r = await tfetch(full, { headers: auth ? { ...UA, Cookie: s.cookie } : UA });
     if (r.status === 401 || r.status === 403) continue;
     if (!r.ok) throw new Error(`Yahoo ${r.status}`);
     const v = await r.json();

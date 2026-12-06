@@ -209,10 +209,16 @@ $('#ex').onchange = loadScr;
 function openS(s) { $('#q').value = s; go(); }
 
 // ---------- stock analysis ----------
+let goId = 0;
 async function go() {
   const s = $('#q').value.trim(); if (!s) return; show('stock');
-  $('#stock').innerHTML = `<div class="loading">⏳ ${s} ka analysis ho raha hai (fundamentals + technicals + trends)…</div>`;
-  const d = await fetch(`/api/analyze?symbol=${encodeURIComponent(s)}&ex=${$('#ex').value}`).then(r => r.json()).catch(e => ({ error: e.message }));
+  const my = ++goId; // ignore older searches if the user searches again
+  $('#stock').innerHTML = `<div class="loading">⏳ ${s} ka analysis ho raha hai (fundamentals + technicals + trends)…<div id="slowNote" class="note" style="margin-top:8px"></div></div>`;
+  const t1 = setTimeout(() => { const n = $('#slowNote'); if (n) n.textContent = 'Thoda zyada time lag raha hai… free server so raha tha to pehli baar 30–50 second lag sakte hain.'; }, 8000);
+  const d = await fetch(`/api/analyze?symbol=${encodeURIComponent(s)}&ex=${$('#ex').value}`, { signal: AbortSignal.timeout(70000) })
+    .then(r => r.json()).catch(e => ({ error: e.name === 'TimeoutError' ? 'Server ne 70 second me jawab nahi diya. Thodi der baad dobara try karein.' : 'Server se connection nahi hua: ' + e.message }));
+  clearTimeout(t1);
+  if (my !== goId) return;
   if (d.error) {
     const sug = await fetch('/api/search?q=' + encodeURIComponent(s)).then(r => r.json()).catch(() => []);
     $('#stock').innerHTML = `<div class="card">❌ ${d.error}
