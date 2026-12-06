@@ -226,7 +226,8 @@ async function go() {
       <p class="note">Tip: company ka naam (jaise "tata steel") ya NSE symbol (jaise TATASTEEL) dono likh sakte hain. Search box me likhte hi suggestions aate hain.</p></div>`;
     return;
   }
-  render(d);
+  try { render(d); }
+  catch (e) { console.error(e); $('#stock').innerHTML = `<div class="card">❌ Page dikhane me galti hui: ${e.message}. Kripya ye message bhejein taaki theek kiya ja sake.</div>`; return; }
   if (d.resolvedFrom) $('#stock').insertAdjacentHTML('afterbegin', `<div class="card" style="border-color:var(--acc)">🔎 "${d.resolvedFrom}" ke liye <b>${d.symbol}</b> (${d.name}) dikha rahe hain.${d.alternatives?.length ? ` Doosre: ${d.alternatives.map(x => `<a href="#" onclick="$('#ex').value='${x.ex}';openS('${x.symbol}');return false">${x.symbol}</a>`).join(', ')}` : ''}</div>`);
   if (d.historyFrom) $('#stock').insertAdjacentHTML('afterbegin', `<div class="card" style="border-color:var(--acc)">ℹ️ Yahoo ke paas is stock ka BSE history data kam hai, isliye chart aur indicators NSE ke data se bane hain (dono exchange par price lagbhag same hota hai). Upar ka price BSE ka hai.</div>`);
 }
@@ -342,7 +343,7 @@ function render(d) {
         <li>IV low ho tab kharidein; result/news se pehle IV spike hota hai (Vega).</li>
         <li>Sideways market me CE/PE dono me loss — sirf breakout + volume par trade.</li></ul></details></div>
     <div class="card"><h3>🏢 Sector Peers (P/E comparison)</h3>
-      <div class="mut" style="margin-bottom:8px">${d.symbol} P/E: <b style="color:var(--text)">${fmt(d.fund[0].value, 1)}</b> · Peer median: <b style="color:var(--text)">${fmt(d.peerPE, 1)}</b></div>
+      <div class="mut" style="margin-bottom:8px">${d.symbol} P/E: <b style="color:var(--text)">${fmt(d.fund[0]?.value, 1)}</b> · Peer median: <b style="color:var(--text)">${fmt(d.peerPE, 1)}</b></div>
       <table><thead><tr><th>Peer</th><th class="num">P/E</th><th class="num">P/B</th><th class="num">M.Cap</th><th class="num">Aaj</th></tr></thead><tbody>
       ${d.peers.map(p => `<tr style="cursor:pointer" onclick="openS('${p.symbol}')"><td><b>${p.symbol}</b></td><td class="num">${fmt(p.pe, 1)}</td><td class="num">${fmt(p.pb, 1)}</td><td class="num">${cr(p.mcap)}</td><td class="num ${cls(p.chg)}">${fmt(p.chg)}%</td></tr>`).join('') || '<tr><td colspan="5" class="mut">Peers nahi mile</td></tr>'}</tbody></table></div>
   </div>
