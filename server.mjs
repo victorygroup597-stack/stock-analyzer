@@ -54,9 +54,10 @@ async function yget(url, ttl = 60e3, auth = true) {
 }
 
 async function candles(sym, range, interval, ttl = 60e3) {
-  const j = await yget(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=${range}&interval=${interval}&includePrePost=false`, ttl, false);
+  const j = await yget(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=${range}&interval=${interval}&includePrePost=false&events=div`, ttl, false);
   const r = j.chart?.result?.[0];
   const out = [];
+  out.divs = Object.values(r?.events?.dividends || {});
   if (!r || !r.timestamp) { out.meta = r?.meta || null; return out; }
   const q = r.indicators.quote[0];
   for (let i = 0; i < r.timestamp.length; i++) {
@@ -67,9 +68,46 @@ async function candles(sym, range, interval, ttl = 60e3) {
   return out;
 }
 
+// Some Indian companies (e.g. Infosys, Wipro) report results in USD: convert to INR.
+async function fxToINR(cur) {
+  if (!cur || cur === 'INR') return 1;
+  const b = await candles(`${cur}INR=X`, '5d', '1d', 3600e3).catch(() => null);
+  return b?.meta?.regularMarketPrice || (b?.length ? last(b).c : 1);
+}
+// Parse a timeseries response into { type: [{d, v}] } with money converted to INR.
+async function parseSeries(j) {
+  const out = {}, curs = new Set();
+  for (const x of j?.timeseries?.result || []) for (const e of x[x.meta.type[0]] || []) if (e?.currencyCode) curs.add(e.currencyCode);
+  const rates = {}; for (const c of curs) rates[c] = await fxToINR(c);
+  for (const x of j?.timeseries?.result || []) {
+    const t = x.meta.type[0], isCount = /SharesNumber|ShareIssued/.test(t);
+    out[t] = (x[t] || []).filter(e => e?.reportedValue?.raw != null)
+      .map(e => ({ d: e.asOfDate, v: e.reportedValue.raw * (isCount ? 1 : (rates[e.currencyCode] || 1)) }))
+      .sort((a, b) => a.d.localeCompare(b.d));
+  }
+  return out;
+}
+
+// No-login fundamentals: trailing-12-month profit/revenue + latest shares, equity, debt.
+// Used to compute P/E, P/B, ROE, market cap when the login-only endpoints are refused.
+async function fundLite(sym) {
+  const now = Math.floor(Date.now() / 1000);
+  const types = 'trailingNetIncome,trailingTotalRevenue,trailingOperatingIncome,quarterlyOrdinarySharesNumber,annualOrdinarySharesNumber,quarterlyStockholdersEquity,annualStockholdersEquity,quarterlyTotalDebt';
+  const j = await yget(`https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(sym)}?type=${types}&period1=1600000000&period2=${now}`, 6 * 3600e3, false);
+  const ser = await parseSeries(j), latest = {};
+  for (const [t, arr] of Object.entries(ser)) if (arr.length) latest[t] = last(arr).v;
+  return {
+    ttmNI: latest.trailingNetIncome ?? null, ttmRev: latest.trailingTotalRevenue ?? null, ttmOp: latest.trailingOperatingIncome ?? null,
+    shares: latest.quarterlyOrdinarySharesNumber ?? latest.annualOrdinarySharesNumber ?? null,
+    equity: latest.quarterlyStockholdersEquity ?? latest.annualStockholdersEquity ?? null, debt: latest.quarterlyTotalDebt ?? null,
+  };
+}
+const ttmDividend = divs => { const cut = Date.now() / 1000 - 365 * 86400; return divs.filter(d => d.date >= cut).reduce((a, d) => a + (d.amount || 0), 0); };
+
 // Quote built from the no-login chart endpoint (used when Yahoo refuses the login).
-// Same field names as the /v7/quote endpoint; P/E, P/B, market cap are not available here.
-async function chartQuote(sym, ttl) {
+// Same field names as the /v7/quote endpoint; with withFund, P/E, P/B, market cap and
+// dividend yield are calculated from fundLite + dividend history.
+async function chartQuote(sym, ttl, withFund = false) {
   const b = await candles(sym, '1y', '1d', ttl);
   const m = b.meta; if (!m || !b.length) return null;
   const C = b.map(x => x.c), V = b.map(x => x.v);
@@ -78,6 +116,18 @@ async function chartQuote(sym, ttl) {
   const todayIsLast = m.regularMarketTime && Math.abs(m.regularMarketTime - lastBar.t) < 86400;
   const prev = todayIsLast && b.length > 1 ? b[b.length - 2].c : lastBar.c;
   const avg = (a, n) => a.length >= n ? a.slice(-n).reduce((x, y) => x + y, 0) / n : null;
+  let f = {};
+  if (withFund && !sym.startsWith('^')) {
+    try {
+      const L = await fundLite(sym), dv = ttmDividend(b.divs || []);
+      f = {
+        trailingPE: L.ttmNI > 0 && L.shares ? price / (L.ttmNI / L.shares) : null,
+        priceToBook: L.equity > 0 && L.shares ? price / (L.equity / L.shares) : null,
+        marketCap: L.shares ? price * L.shares : null,
+        trailingAnnualDividendYield: dv ? dv / price : null,
+      };
+    } catch { /* keep nulls */ }
+  }
   return {
     symbol: sym, shortName: m.shortName || m.longName || sym, longName: m.longName,
     regularMarketPrice: price, regularMarketChange: price - prev, regularMarketChangePercent: (price / prev - 1) * 100,
@@ -85,13 +135,13 @@ async function chartQuote(sym, ttl) {
     regularMarketPreviousClose: prev, regularMarketVolume: m.regularMarketVolume ?? lastBar.v, regularMarketTime: m.regularMarketTime,
     averageDailyVolume3Month: avg(V, 63), fiftyDayAverage: avg(C, 50), twoHundredDayAverage: avg(C, 200),
     fiftyTwoWeekHigh: m.fiftyTwoWeekHigh ?? Math.max(...b.map(x => x.h)), fiftyTwoWeekLow: m.fiftyTwoWeekLow ?? Math.min(...b.map(x => x.l)),
-    trailingPE: null, priceToBook: null, marketCap: null, trailingAnnualDividendYield: null, _fallback: true,
+    trailingPE: null, priceToBook: null, marketCap: null, trailingAnnualDividendYield: null, ...f, _fallback: true,
   };
 }
 async function chartQuotes(symbols, ttl) {
-  const out = [];
+  const out = [], withFund = ttl >= 60e3; // screener/peers need P/E; the 1-second live panel doesn't
   for (let i = 0; i < symbols.length; i += 10) {
-    const part = await Promise.all(symbols.slice(i, i + 10).map(s => chartQuote(s, ttl).catch(() => null)));
+    const part = await Promise.all(symbols.slice(i, i + 10).map(s => chartQuote(s, ttl, withFund).catch(() => null)));
     out.push(...part.filter(Boolean));
   }
   return out;
@@ -255,14 +305,35 @@ async function analyze(rawSym, ex) {
   const fd = r.financialData || {}, ks = r.defaultKeyStatistics || {}, sd = r.summaryDetail || {}, pr = r.price || {}, ap = r.assetProfile || {}, mh = r.majorHoldersBreakdown || {};
 
   // annual / quarterly series
-  const series = {};
-  for (const x of tsJ?.timeseries?.result || []) {
-    const t = x.meta.type[0];
-    series[t] = (x[t] || []).filter(Boolean).map(e => ({ d: e.asOfDate, v: e.reportedValue?.raw })).filter(e => e.v != null).sort((a, b) => a.d.localeCompare(b.d));
-  }
+  const series = await parseSeries(tsJ); // money values converted to INR
   const S = k => series[k] || [];
   const lv = k => last(S(k))?.v ?? null;
   const yrs = k => S(k).length >= 2 ? (new Date(last(S(k)).d) - new Date(S(k)[0].d)) / (365.25 * 864e5) : 0;
+
+  // Limited mode: calculate the login-only numbers ourselves from no-login data.
+  if (limited) {
+    const px = v(pr, 'regularMarketPrice') ?? last(daily).c;
+    const [L, srch] = await Promise.all([fundLite(sym).catch(() => ({})), yget(`https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(sym)}&quotesCount=3&newsCount=0`, 24 * 3600e3, false).catch(() => null)]);
+    const hit = (srch?.quotes || []).find(q => q.symbol === sym) || {};
+    if (hit.sector) { ap.sector = hit.sector; ap.industry = hit.industry; }
+    if (hit.longname) pr.longName = hit.longname;
+    const eps = L.ttmNI && L.shares ? L.ttmNI / L.shares : null;
+    const peC = eps > 0 ? px / eps : null;
+    sd.trailingPE = peC;
+    if (L.shares) pr.marketCap = px * L.shares;
+    if (L.equity > 0 && L.shares) ks.priceToBook = px / (L.equity / L.shares);
+    if (L.ttmNI != null && L.equity > 0) fd.returnOnEquity = L.ttmNI / L.equity;
+    const eqNow = L.equity ?? lv('annualStockholdersEquity'), dNow = L.debt ?? lv('annualTotalDebt');
+    if (dNow != null && eqNow > 0) fd.debtToEquity = dNow / eqNow * 100;
+    if (L.ttmOp != null && L.ttmRev) fd.operatingMargins = L.ttmOp / L.ttmRev;
+    const dv = ttmDividend(daily.divs || []); if (dv) sd.trailingAnnualDividendYield = dv / px;
+    // same quarter last year profit growth
+    const qn = S('quarterlyNetIncome'), lq = last(qn);
+    if (lq) { const ly = qn.find(x => x.d.slice(0, 4) == +lq.d.slice(0, 4) - 1 && x.d.slice(5, 7) === lq.d.slice(5, 7)); if (ly?.v > 0) ks.earningsQuarterlyGrowth = lq.v / ly.v - 1; }
+    // PEG = P/E ÷ yearly profit growth %
+    const ni = S('annualNetIncome'); const g = ni.length >= 2 ? cagr(ni[0].v, last(ni).v, yrs('annualNetIncome')) : null;
+    if (peC && g > 0) ks.pegRatio = peC / g;
+  }
 
   const price = v(pr, 'regularMarketPrice') ?? last(daily).c;
   const sector = ap.sector || null;
@@ -293,8 +364,9 @@ async function analyze(rawSym, ex) {
   const rising = arr => arr.length >= 2 && arr.every((x, i) => i === 0 || x.v >= arr[i - 1].v);
   const opmS = S('annualOperatingIncome').map(o => { const rv = revS.find(x => x.d === o.d); return rv ? { d: o.d, v: o.v / rv.v * 100 } : null; }).filter(Boolean);
   const qRev = S('quarterlyTotalRevenue'), qNi = S('quarterlyNetIncome');
-  const fcf = v(fd, 'freeCashflow') ?? lv('annualFreeCashFlow');
-  const ocf = v(fd, 'operatingCashflow') ?? lv('annualOperatingCashFlow');
+  // series values are already in INR (financialData can be in USD for USD-reporting companies)
+  const fcf = lv('annualFreeCashFlow') ?? v(fd, 'freeCashflow');
+  const ocf = lv('annualOperatingCashFlow') ?? v(fd, 'operatingCashflow');
   const capex = lv('annualCapitalExpenditure');
   const capexS = S('annualCapitalExpenditure').map(x => ({ d: x.d, v: Math.abs(x.v) }));
   const rnd = lv('annualResearchAndDevelopment');
@@ -307,7 +379,7 @@ async function analyze(rawSym, ex) {
 
   const chk = (pass, warn) => pass == null ? 'na' : pass ? 'good' : (warn ? 'warn' : 'bad');
   const fund = [
-    { group: 'Valuation', name: 'P/E Ratio', value: pe, fmt: 'x', rule: 'Peer median P/E se kam ya barabar', status: chk(pe != null && peerPE != null ? pe <= peerPE : null, pe != null && peerPE != null && pe <= peerPE * 1.2), extra: peerPE != null ? `Sector peer median P/E: ${peerPE.toFixed(1)}` : 'Peer P/E nahi mila' },
+    { group: 'Valuation', name: 'P/E Ratio', value: pe, fmt: 'x', rule: 'Peer median P/E se kam ya barabar', status: chk(pe != null && peerPE != null ? pe <= peerPE : null, pe != null && peerPE != null && pe <= peerPE * 1.2), extra: (peerPE != null ? `Sector peer median P/E: ${peerPE.toFixed(1)}` : 'Peer P/E nahi mila') + (limited ? ' · Calculated (12 mahine ka profit ÷ shares) — one-time profit ho to Screener se alag aa sakta hai' : '') },
     { group: 'Valuation', name: 'PEG Ratio', value: peg, fmt: 'x', rule: '< 1 = undervalued', status: chk(peg != null ? peg < 1 : null, peg != null && peg < 1.5) },
     { group: 'Valuation', name: 'Price to Book (P/B)', value: pb, fmt: 'x', rule: 'Kam behtar (sector pe depend)', status: chk(pb != null ? pb < 3 : null, pb != null && pb < 6) },
     { group: 'Profitability', name: 'ROCE (approx)', value: roce, fmt: '%', rule: '> 15%', status: chk(roce != null ? roce > 15 : null, roce != null && roce > 10), extra: 'EBIT ÷ (Total Assets − Current Liabilities)' },

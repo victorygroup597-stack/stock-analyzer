@@ -215,7 +215,7 @@ function render(d) {
   const groups = [...new Set(d.fund.map(f => f.group))];
   const enc = encodeURIComponent(d.symbol);
   $('#stock').innerHTML = `
-  ${d.limited ? `<div class="card" style="border-color:var(--warn)">⚠️ <b>Limited mode:</b> Yahoo is waqt is server ko fundamentals (P/E, ROE, promoter holding, analyst target) nahi de raha. Price, chart, technicals, trends aur S/R sahi chal rahe hain${d.yearly ? '; saalana data mil gaya hai' : ''}. Fundamentals ke liye neeche Screener / NSE links dekhein, ya thodi der baad refresh karein.</div>` : ''}
+  ${d.limited ? `<div class="card" style="border-color:var(--warn)">ℹ️ <b>Calculated mode:</b> P/E, P/B, ROE, Debt/Equity, Market Cap aur Dividend company ke pichle 12 mahine ke results se yahin calculate kiye gaye hain (Screener se thoda alag ho sakte hain). Promoter / FII / DII holding aur Analyst target is server par nahi milte — inke liye neeche Screener / NSE links dekhein.</div>` : ''}
   <div class="card">
     <div class="head"><div><div class="mut">${d.exchange}: ${d.symbol} · ${d.sector || ''} · ${d.industry || ''}</div><h2 style="margin:4px 0">${d.name}</h2>
       <span class="p" id="livePrice" style="transition:background .6s;border-radius:6px;padding:0 4px">₹${fmt(d.price)}</span> <span id="liveChg" class="${cls(d.change)}" style="font-size:16px">${d.change > 0 ? '▲' : '▼'} ${fmt(d.change)} (${fmt(d.changePct)}%)</span>
