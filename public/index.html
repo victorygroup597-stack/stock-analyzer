@@ -50,7 +50,7 @@ tbody tr:hover{background:#1c2128}td.num,th.num{text-align:right}
   <nav><button id="tDash" class="on" onclick="show('dash')">Dashboard</button><button id="tBest" onclick="show('best')">🏆 Best Stocks</button><button id="tLive" onclick="show('live')">🔴 Live Panel</button><button id="tStock" onclick="show('stock')">Stock Analysis</button></nav>
   <div class="search">
     <input id="q" placeholder="Stock ka naam ya symbol likhein (e.g. TCS, Reliance, HDFC)…" autocomplete="off">
-    <select id="ex"><option value="NS">NSE</option><option value="BO">BSE</option></select>
+    <select id="ex"><option value="NS">NSE</option><option value="BO">BSE</option><option value="IDX">Index</option></select>
     <button class="btn" onclick="go()">Analyze</button>
     <div class="sugg" id="sugg"></div>
   </div>
@@ -181,7 +181,7 @@ function updateStockLive(q, flash) {
 // ---------- search ----------
 let st; $('#q').addEventListener('input', e => { clearTimeout(st); const v = e.target.value.trim(); if (v.length < 2) { $('#sugg').style.display = 'none'; return; }
   st = setTimeout(async () => { const r = await fetch('/api/search?q=' + encodeURIComponent(v)).then(r => r.json()).catch(() => []);
-    $('#sugg').innerHTML = r.map(x => `<div data-s="${x.symbol}" data-e="${x.ex}"><b>${x.symbol}</b> <span class="mut">${x.ex === 'BO' ? 'BSE' : 'NSE'} · ${x.name || ''}</span></div>`).join('');
+    $('#sugg').innerHTML = r.map(x => `<div data-s="${x.symbol}" data-e="${x.ex}"><b>${x.symbol}</b> <span class="mut">${x.ex === 'IDX' ? '📊 Index' : x.ex === 'BO' ? 'BSE' : 'NSE'} · ${x.name || ''}</span></div>`).join('');
     $('#sugg').style.display = r.length ? 'block' : 'none'; }, 250); });
 $('#sugg').addEventListener('click', e => { const d = e.target.closest('div[data-s]'); if (!d) return; $('#q').value = d.dataset.s; $('#ex').value = d.dataset.e; $('#sugg').style.display = 'none'; go(); });
 $('#q').addEventListener('keydown', e => { if (e.key === 'Enter') { $('#sugg').style.display = 'none'; go(); } });
@@ -216,7 +216,7 @@ async function go() {
   if (d.error) {
     const sug = await fetch('/api/search?q=' + encodeURIComponent(s)).then(r => r.json()).catch(() => []);
     $('#stock').innerHTML = `<div class="card">❌ ${d.error}
-      ${Array.isArray(sug) && sug.length ? `<div style="margin-top:10px">Kya aap inme se koi dhoondh rahe the?<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${sug.slice(0, 8).map(x => `<button class="btn" onclick="$('#ex').value='${x.ex}';openS('${x.symbol}')"><b>${x.symbol}</b> <span class="mut">${x.ex === 'BO' ? 'BSE' : 'NSE'} · ${x.name || ''}</span></button>`).join('')}</div></div>` : ''}
+      ${Array.isArray(sug) && sug.length ? `<div style="margin-top:10px">Kya aap inme se koi dhoondh rahe the?<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${sug.slice(0, 8).map(x => `<button class="btn" onclick="$('#ex').value='${x.ex}';openS('${x.symbol}')"><b>${x.symbol}</b> <span class="mut">${x.ex === 'IDX' ? '📊 Index' : x.ex === 'BO' ? 'BSE' : 'NSE'} · ${x.name || ''}</span></button>`).join('')}</div></div>` : ''}
       <p class="note">Tip: company ka naam (jaise "tata steel") ya NSE symbol (jaise TATASTEEL) dono likh sakte hain. Search box me likhte hi suggestions aate hain.</p></div>`;
     return;
   }
@@ -295,7 +295,7 @@ function render(d) {
   </div><p class="note">🟢 Pass &nbsp; 🟡 Theek-thaak &nbsp; 🔴 Fail &nbsp; ⚪ Data nahi. Score = pass parameters ka % (jinka data mila).</p></div>
 
   ${readerHTML(d)}
-  ${yearlyHTML(d)}
+  ${d.isIndex ? '<div class="card note">📊 Ye ek <b>Index</b> hai (kai companies ka group), isliye P/E, ROE, saalana sales jaise company fundamentals yahan nahi hote. Chart, trend, RSI/MACD, Support/Resistance aur option setup sab available hain.</div>' : yearlyHTML(d)}
   <div class="card"><div class="head"><h3 style="margin:0">📊 Chart</h3>
       <div class="tfs">${[['I', '15 Min (Aaj)'], ['D', 'Daily'], ['W', 'Weekly'], ['M', 'Monthly']].map(([k, l]) => `<button class="btn tf${k === 'D' ? ' on' : ''}" data-tf="${k}">${l}</button>`).join('')}</div></div>
     <div class="legend" id="chartLegend"></div>

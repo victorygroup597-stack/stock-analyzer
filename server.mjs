@@ -314,13 +314,13 @@ async function quotesV7(symbols, ttl) {
 // if Yahoo doesn't know it, look it up with Yahoo search and use the best match.
 async function analyze(rawSym, ex) {
   const input = rawSym.trim();
-  const looksLikeSymbol = /^[A-Za-z0-9&\-.^]+$/.test(input);
+  const looksLikeSymbol = /^[A-Za-z0-9&\-.^_]+$/.test(input) && !searchIndices(input).some(x => x.ex === 'IDX' && INDICES.some(i => i[2].includes(input.toLowerCase())));
   if (looksLikeSymbol) {
     try { return await analyzeCore(input, ex); }
     catch (e) { if (!/404|nahi mila|data bahut kam/.test(e.message)) throw e; }
   }
   const found = await search(input.replace(/\.(NS|BO)$/i, ''));
-  const pick = found.find(f => f.ex === ex) || found[0];
+  const pick = (found[0]?.ex === 'IDX' ? found[0] : null) || found.find(f => f.ex === ex) || found[0];
   if (!pick) throw new Error(`"${input}" naam ka koi NSE/BSE stock nahi mila. Spelling check karein ya search box ke suggestions me se chunein.`);
   const res = await analyzeCore(pick.symbol, pick.ex);
   res.resolvedFrom = input;
@@ -328,8 +328,11 @@ async function analyze(rawSym, ex) {
   return res;
 }
 async function analyzeCore(rawSym, ex) {
-  const base = rawSym.toUpperCase().trim().replace(/\.(NS|BO)$/, '');
-  const sym = base + (ex === 'BO' ? '.BO' : '.NS');
+  const idxInfo = INDICES.find(i => i[0] === rawSym.toUpperCase().trim());
+  const isIndex = ex === 'IDX' || rawSym.trim().startsWith('^') || !!idxInfo;
+  const base = isIndex ? rawSym.toUpperCase().trim() : rawSym.toUpperCase().trim().replace(/\.(NS|BO)$/, '');
+  const sym = isIndex ? base : base + (ex === 'BO' ? '.BO' : '.NS');
+  if (isIndex) ex = 'IDX';
   const now = Math.floor(Date.now() / 1000);
   const types = ['annualTotalRevenue', 'annualNetIncome', 'annualEBIT', 'annualInterestExpense', 'annualFreeCashFlow', 'annualOperatingCashFlow',
     'annualCapitalExpenditure', 'annualTotalDebt', 'annualStockholdersEquity', 'annualOperatingIncome', 'annualResearchAndDevelopment',
@@ -342,8 +345,9 @@ async function analyzeCore(rawSym, ex) {
       const u = `https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(sym)}?type=${types}&period1=1420070400&period2=${now}`;
       try { return await yget(u, 60 * 60e3); } catch { try { return await yget(u, 60 * 60e3, false); } catch { return null; } }
     })(),
-    candles(sym, '2y', '1d'), candles(sym, '5y', '1wk', 10 * 60e3), candles(sym, '10y', '1mo', 60 * 60e3),
-    candles(sym, '5d', '15m'), candles(sym, '1mo', '60m'), candles('^NSEI', '2y', '1d', 10 * 60e3),
+    // daily is required; the other timeframes are optional (some indices have no intraday data)
+    candles(sym, '2y', '1d'), candles(sym, '5y', '1wk', 10 * 60e3).catch(() => []), candles(sym, '10y', '1mo', 60 * 60e3).catch(() => []),
+    candles(sym, '5d', '15m').catch(() => []), candles(sym, '1mo', '60m').catch(() => []), candles('^NSEI', '2y', '1d', 10 * 60e3).catch(() => []),
   ]);
   // Yahoo's BSE history is often sparse: use the same company's NSE history for charts and
   // indicators, but keep the BSE price.
@@ -382,7 +386,7 @@ async function analyzeCore(rawSym, ex) {
   const yrs = k => S(k).length >= 2 ? (new Date(last(S(k)).d) - new Date(S(k)[0].d)) / (365.25 * 864e5) : 0;
 
   // Limited mode: calculate the login-only numbers ourselves from no-login data.
-  if (limited) {
+  if (limited && !isIndex) {
     const px = v(pr, 'regularMarketPrice') ?? last(daily).c;
     const [L, srch] = await Promise.all([fundLite(sym).catch(() => ({})), yget(`https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(sym)}&quotesCount=3&newsCount=0`, 24 * 3600e3, false).catch(() => null)]);
     const hit = (srch?.quotes || []).find(q => q.symbol === sym) || {};
@@ -664,7 +668,7 @@ async function analyzeCore(rawSym, ex) {
   const chart = daily.map((b, i) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v, s50: s50[i], s200: s200[i], e20: e20[i], bu: bb[i]?.up, bl: bb[i]?.lo, rsi: r14[i], macd: md.line[i], sig: md.sig[i], hist: md.hist[i] }));
 
   return {
-    symbol: base, yahoo: sym, exchange: ex === 'BO' ? 'BSE' : 'NSE', name: pr.longName || pr.shortName || base, sector, industry: ap.industry || null,
+    symbol: base, yahoo: sym, exchange: isIndex ? 'Index' : ex === 'BO' ? 'BSE' : 'NSE', isIndex, name: idxInfo?.[1] || pr.longName || pr.shortName || base, sector: isIndex ? null : sector, industry: isIndex ? null : ap.industry || null,
     website: ap.website || null, summary: ap.longBusinessSummary || '', employees: ap.fullTimeEmployees || null,
     price, change: v(pr, 'regularMarketChange'), changePct: v(pr, 'regularMarketChangePercent') != null ? v(pr, 'regularMarketChangePercent') * 100 : null,
     marketState: pr.marketState, delayed: pr.exchangeDataDelayedBy, time: v(pr, 'regularMarketTime'),
@@ -672,9 +676,9 @@ async function analyzeCore(rawSym, ex) {
     volume: v(pr, 'regularMarketVolume'), mcap: v(pr, 'marketCap'), wk52h: v(sd, 'fiftyTwoWeekHigh'), wk52l: v(sd, 'fiftyTwoWeekLow'),
     target: { mean: v(fd, 'targetMeanPrice'), high: v(fd, 'targetHighPrice'), low: v(fd, 'targetLowPrice'), analysts: v(fd, 'numberOfAnalystOpinions'), rec: fd.recommendationKey },
     nextEarnings: ed || null,
-    fund, peers, peerPE, yearly, quarterly, limited,
+    fund: isIndex ? [] : fund, peers, peerPE, yearly: isIndex ? null : yearly, quarterly: isIndex ? null : quarterly, limited: limited && !isIndex,
     trends: { daily: dailyTrend, weekly: weeklyTrend, monthly: monthlyTrend, option: optionSetup },
-    scores: { fundamental: score(fund), daily: score(dailyTrend), weekly: score(weeklyTrend), monthly: score(monthlyTrend), option: score(optionSetup) },
+    scores: { fundamental: isIndex ? null : score(fund), daily: score(dailyTrend), weekly: score(weeklyTrend), monthly: score(monthlyTrend), option: score(optionSetup) },
     direction,
     levels, pivots: P, beta, rsi: r14[L], vwap,
     future: {
@@ -793,7 +797,38 @@ const ALIASES = { zomato: 'ETERNAL', sbi: 'SBIN', airtel: 'BHARTIARTL', hul: 'HI
   'tata motors': 'TMPV', tatamotors: 'TMPV', 'hdfc': 'HDFCBANK', 'icici': 'ICICIBANK', 'kotak': 'KOTAKBANK', 'axis': 'AXISBANK', 'ongc': 'ONGC', 'infosys': 'INFY',
   'ultratech': 'ULTRACEMCO', 'asian paints': 'ASIANPAINT', 'sun pharma': 'SUNPHARMA', 'dr reddy': 'DRREDDY', 'hero': 'HEROMOTOCO', 'eicher': 'EICHERMOT', 'royal enfield': 'EICHERMOT',
   'swiggy': 'SWIGGY', 'paytm': 'PAYTM', 'nykaa': 'NYKAA', 'policybazaar': 'POLICYBZR', 'indigo': 'INDIGO', 'irctc': 'IRCTC', 'hal': 'HAL', 'bel': 'BEL' };
+// Indices (Bank Nifty, Nifty, Sensex…) — Yahoo symbols start with ^ and have no .NS/.BO
+const INDICES = [
+  ['^NSEI', 'NIFTY 50', ['nifty', 'nifty 50', 'nifty50', 'nifty fifty']],
+  ['^NSEBANK', 'NIFTY BANK (Bank Nifty)', ['bank nifty', 'banknifty', 'nifty bank', 'banking', 'bank index']],
+  ['^BSESN', 'SENSEX', ['sensex', 'bse sensex', 'bse 30']],
+  ['NIFTY_FIN_SERVICE.NS', 'NIFTY FINANCIAL SERVICES (Fin Nifty)', ['fin nifty', 'finnifty', 'nifty fin', 'nifty financial']],
+  ['^NSMIDCP', 'NIFTY NEXT 50', ['nifty next 50', 'next 50', 'nifty junior']],
+  // (Yahoo has only 1 day of history for Midcap 100 / Smallcap 100, so those aren't listed)
+  ['NIFTYMIDCAP150.NS', 'NIFTY MIDCAP 150', ['midcap', 'nifty midcap', 'midcap 150', 'nifty midcap 150', 'midcap nifty', 'midcap 100']],
+  ['^NSEMDCP50', 'NIFTY MIDCAP 50', ['midcap 50', 'nifty midcap 50', 'midcpnifty', 'midcap nifty 50']],
+  ['^CNX100', 'NIFTY 100', ['nifty 100', 'nifty100']],
+  ['^CNXIT', 'NIFTY IT', ['nifty it', 'it index']], ['^CNXAUTO', 'NIFTY AUTO', ['nifty auto', 'auto index']],
+  ['^CNXPHARMA', 'NIFTY PHARMA', ['nifty pharma', 'pharma index']], ['^CNXFMCG', 'NIFTY FMCG', ['nifty fmcg', 'fmcg index']],
+  ['^CNXMETAL', 'NIFTY METAL', ['nifty metal', 'metal index']], ['^CNXENERGY', 'NIFTY ENERGY', ['nifty energy', 'energy index']],
+  ['^CNXREALTY', 'NIFTY REALTY', ['nifty realty', 'realty index']], ['^CNXINFRA', 'NIFTY INFRA', ['nifty infra', 'infra index']],
+  ['^CNXMEDIA', 'NIFTY MEDIA', ['nifty media']], ['^CNXPSUBANK', 'NIFTY PSU BANK', ['psu bank', 'nifty psu bank', 'psu bank nifty']],
+  ['^INDIAVIX', 'INDIA VIX', ['vix', 'india vix']],
+];
+function searchIndices(q) {
+  const s = q.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (s.length < 2) return [];
+  const exact = INDICES.filter(([sym, , al]) => al.includes(s) || sym.toLowerCase() === s);
+  const part = INDICES.filter(x => !exact.includes(x) && (x[1].toLowerCase().includes(s) || x[2].some(a => a.startsWith(s))));
+  return [...exact, ...part].map(([symbol, name]) => ({ symbol, ex: 'IDX', name }));
+}
 async function search(q) {
+  const idx = searchIndices(q);
+  if (idx.length && INDICES.some(x => x[2].includes(q.trim().toLowerCase().replace(/\s+/g, ' ')))) return idx; // clear index name: show indices only
+  const res = await searchStocks(q);
+  return [...idx, ...res];
+}
+async function searchStocks(q) {
   const alias = ALIASES[q.trim().toLowerCase()];
   if (alias) { const r = await searchOnce(alias); const exact = r.filter(x => x.symbol === alias); if (exact.length) return [...exact, ...r.filter(x => x.symbol !== alias)]; }
   const tries = [q];
