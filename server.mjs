@@ -860,7 +860,8 @@ const MEMBERS = {
   '^CNXPSUBANK': ['SBIN', 'BANKBARODA', 'CANBK', 'PNB', 'UNIONBANK', 'INDIANB', 'BANKINDIA', 'IOB', 'UCOBANK', 'CENTRALBK', 'MAHABANK', 'PSB'],
 };
 async function members(idx) {
-  const list = MEMBERS[idx]; if (!list) return { index: idx, rows: [], note: 'Is index ke stocks ki list abhi available nahi hai.' };
+  const list = MEMBERS[idx];
+  if (!list) return { index: idx, rows: [], note: idx === '^INDIAVIX' ? 'India VIX stocks ka group nahi hai — ye agle 30 din ke liye market ka "dar" (volatility) maapta hai. VIX upar = zyada utaar-chadhaav ka dar, neeche = market shaant.' : 'Is index ke stocks ki list abhi available nahi hai.' };
   const q = await quotes(list.map(s => s + '.NS'));
   const gaps = list.filter(s => !q.some(x => x.symbol === s + '.NS' && x.regularMarketPrice != null));
   if (gaps.length) q.push(...await chartQuotes(gaps.map(s => s + '.NS'), 60e3)); // v7 sometimes skips a symbol; fill from chart data
