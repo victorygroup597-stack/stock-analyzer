@@ -306,7 +306,7 @@ const SECTOR_INDEX = {
   'Utilities': ['^CNXENERGY', 'Nifty Energy'], 'Communication Services': ['^CNXMEDIA', 'Nifty Media'],
 };
 const PEERS = {
-  'Technology': ['TCS', 'INFY', 'HCLTECH', 'WIPRO', 'TECHM', 'LTIM', 'PERSISTENT', 'COFORGE'],
+  'Technology': ['TCS', 'INFY', 'HCLTECH', 'WIPRO', 'TECHM', 'LTM', 'PERSISTENT', 'COFORGE'],
   'Financial Services': ['HDFCBANK', 'ICICIBANK', 'KOTAKBANK', 'AXISBANK', 'SBIN', 'BAJFINANCE', 'INDUSINDBK', 'BAJAJFINSV'],
   'Energy': ['RELIANCE', 'ONGC', 'BPCL', 'IOC', 'COALINDIA', 'GAIL', 'HINDPETRO'],
   'Consumer Defensive': ['HINDUNILVR', 'ITC', 'NESTLEIND', 'BRITANNIA', 'DABUR', 'TATACONSUM', 'MARICO', 'GODREJCP'],
@@ -318,7 +318,7 @@ const PEERS = {
   'Communication Services': ['BHARTIARTL', 'IDEA', 'INDUSTOWER', 'TATACOMM'],
   'Real Estate': ['DLF', 'GODREJPROP', 'OBEROIRLTY', 'PRESTIGE', 'LODHA', 'PHOENIXLTD'],
 };
-const NIFTY50 = ['ADANIENT', 'ADANIPORTS', 'APOLLOHOSP', 'ASIANPAINT', 'AXISBANK', 'BAJAJ-AUTO', 'BAJFINANCE', 'BAJAJFINSV', 'BEL', 'BHARTIARTL', 'CIPLA', 'COALINDIA', 'DRREDDY', 'EICHERMOT', 'ETERNAL', 'GRASIM', 'HCLTECH', 'HDFCBANK', 'HDFCLIFE', 'HEROMOTOCO', 'HINDALCO', 'HINDUNILVR', 'ICICIBANK', 'INDUSINDBK', 'INFY', 'ITC', 'JIOFIN', 'JSWSTEEL', 'KOTAKBANK', 'LT', 'M&M', 'MARUTI', 'NESTLEIND', 'NTPC', 'ONGC', 'POWERGRID', 'RELIANCE', 'SBILIFE', 'SBIN', 'SHRIRAMFIN', 'SUNPHARMA', 'TATACONSUM', 'TATASTEEL', 'TCS', 'TECHM', 'TITAN', 'TRENT', 'ULTRACEMCO', 'WIPRO', 'HAL'];
+const NIFTY50 = ['ADANIENT', 'ADANIPORTS', 'APOLLOHOSP', 'ASIANPAINT', 'AXISBANK', 'BAJAJ-AUTO', 'BAJFINANCE', 'BAJAJFINSV', 'BEL', 'BHARTIARTL', 'CIPLA', 'COALINDIA', 'DRREDDY', 'EICHERMOT', 'ETERNAL', 'GRASIM', 'HCLTECH', 'HDFCBANK', 'HDFCLIFE', 'HINDALCO', 'HINDUNILVR', 'ICICIBANK', 'INDIGO', 'INFY', 'ITC', 'JIOFIN', 'JSWSTEEL', 'KOTAKBANK', 'LT', 'M&M', 'MARUTI', 'MAXHEALTH', 'NESTLEIND', 'NTPC', 'ONGC', 'POWERGRID', 'RELIANCE', 'SBILIFE', 'SBIN', 'SHRIRAMFIN', 'SUNPHARMA', 'TATACONSUM', 'TATASTEEL', 'TCS', 'TECHM', 'TITAN', 'TMPV', 'TRENT', 'ULTRACEMCO', 'WIPRO'];
 
 async function quotes(symbols, ttl = 60e3) {
   try { return await quotesV7(symbols, ttl); }
@@ -732,7 +732,7 @@ async function screener(ex) {
 // Rules-based ranking for research, not a buy recommendation.
 const NEXT50 = ['ABB', 'ADANIENSOL', 'ADANIGREEN', 'ADANIPOWER', 'AMBUJACEM', 'BAJAJHLDNG', 'BANKBARODA', 'BOSCHLTD', 'BPCL', 'BRITANNIA', 'CANBK', 'CGPOWER', 'CHOLAFIN',
   'DABUR', 'DIVISLAB', 'DLF', 'DMART', 'GAIL', 'GODREJCP', 'HAVELLS', 'HINDZINC', 'ICICIGI', 'ICICIPRULI', 'INDHOTEL', 'IOC', 'IRFC', 'JINDALSTEL', 'JSWENERGY',
-  'LICI', 'LODHA', 'LTIM', 'MOTHERSON', 'NAUKRI', 'PFC', 'PIDILITIND', 'PNB', 'RECLTD', 'SHREECEM', 'SIEMENS', 'SOLARINDS', 'TATAPOWER', 'TORNTPHARM', 'TVSMOTOR',
+  'LICI', 'LODHA', 'LTM', 'MOTHERSON', 'NAUKRI', 'PFC', 'PIDILITIND', 'PNB', 'RECLTD', 'SHREECEM', 'SIEMENS', 'SOLARINDS', 'TATAPOWER', 'TORNTPHARM', 'TVSMOTOR',
   'UNITDSPR', 'VBL', 'VEDL', 'ZYDUSLIFE', 'TMPV', 'TMCV', 'INDIGO'];
 const SECTOR_OF = Object.fromEntries(Object.entries(PEERS).flatMap(([s, list]) => list.map(x => [x, s])));
 let finderCache = null, finderRunning = null;
@@ -839,6 +839,39 @@ const INDICES = [
   ['^CNXMEDIA', 'NIFTY MEDIA', ['nifty media']], ['^CNXPSUBANK', 'NIFTY PSU BANK', ['psu bank', 'nifty psu bank', 'psu bank nifty']],
   ['^INDIAVIX', 'INDIA VIX', ['vix', 'india vix']],
 ];
+// Index constituents (hand-maintained; NSE/BSE rebalance twice a year, so check the official list for exact membership)
+const MEMBERS = {
+  '^NSEI': NIFTY50,
+  '^BSESN': ['ADANIPORTS', 'ASIANPAINT', 'AXISBANK', 'BAJAJFINSV', 'BAJFINANCE', 'BEL', 'BHARTIARTL', 'ETERNAL', 'HCLTECH', 'HDFCBANK', 'HINDUNILVR', 'ICICIBANK', 'INFY', 'ITC', 'KOTAKBANK',
+    'LT', 'M&M', 'MARUTI', 'NTPC', 'POWERGRID', 'RELIANCE', 'SBIN', 'SUNPHARMA', 'TATASTEEL', 'TCS', 'TECHM', 'TITAN', 'TMPV', 'TRENT', 'ULTRACEMCO'],
+  '^NSEBANK': ['HDFCBANK', 'ICICIBANK', 'SBIN', 'KOTAKBANK', 'AXISBANK', 'INDUSINDBK', 'BANKBARODA', 'PNB', 'CANBK', 'FEDERALBNK', 'IDFCFIRSTB', 'AUBANK', 'UNIONBANK', 'YESBANK'],
+  'NIFTY_FIN_SERVICE.NS': ['HDFCBANK', 'ICICIBANK', 'SBIN', 'BAJFINANCE', 'AXISBANK', 'KOTAKBANK', 'BAJAJFINSV', 'SHRIRAMFIN', 'JIOFIN', 'SBILIFE', 'HDFCLIFE', 'CHOLAFIN', 'PFC', 'RECLTD',
+    'ICICIGI', 'BSE', 'MUTHOOTFIN', 'SBICARD', 'ICICIPRULI', 'LICHSGFIN'],
+  '^NSMIDCP': NEXT50,
+  '^CNX100': [...NIFTY50, ...NEXT50.filter(s => !NIFTY50.includes(s))],
+  '^CNXIT': ['TCS', 'INFY', 'HCLTECH', 'WIPRO', 'TECHM', 'LTM', 'PERSISTENT', 'COFORGE', 'MPHASIS', 'OFSS'],
+  '^CNXAUTO': ['M&M', 'MARUTI', 'BAJAJ-AUTO', 'EICHERMOT', 'TMPV', 'TMCV', 'TVSMOTOR', 'HEROMOTOCO', 'ASHOKLEY', 'BOSCHLTD', 'MOTHERSON', 'BHARATFORG', 'SONACOMS', 'EXIDEIND', 'TIINDIA', 'UNOMINDA'],
+  '^CNXPHARMA': ['SUNPHARMA', 'DIVISLAB', 'CIPLA', 'DRREDDY', 'LUPIN', 'TORNTPHARM', 'ZYDUSLIFE', 'AUROPHARMA', 'ALKEM', 'MANKIND', 'GLENMARK', 'BIOCON', 'IPCALAB', 'LAURUSLABS',
+    'ABBOTINDIA', 'GLAND', 'AJANTPHARM', 'JBCHEPHARM', 'NATCOPHARM', 'GRANULES'],
+  '^CNXFMCG': ['HINDUNILVR', 'ITC', 'NESTLEIND', 'TATACONSUM', 'BRITANNIA', 'VBL', 'GODREJCP', 'DABUR', 'MARICO', 'UNITDSPR', 'COLPAL', 'PGHH', 'UBL', 'PATANJALI', 'RADICO'],
+  '^CNXMETAL': ['TATASTEEL', 'JSWSTEEL', 'HINDALCO', 'VEDL', 'ADANIENT', 'JINDALSTEL', 'NMDC', 'SAIL', 'HINDZINC', 'NATIONALUM', 'APLAPOLLO', 'JSL', 'HINDCOPPER', 'WELCORP', 'LLOYDSME'],
+  '^CNXENERGY': ['RELIANCE', 'NTPC', 'ONGC', 'POWERGRID', 'COALINDIA', 'ADANIGREEN', 'TATAPOWER', 'IOC', 'BPCL', 'ADANIPOWER', 'GAIL', 'JSWENERGY', 'NHPC', 'ADANIENSOL', 'HINDPETRO'],
+  '^CNXREALTY': ['DLF', 'LODHA', 'GODREJPROP', 'PRESTIGE', 'OBEROIRLTY', 'PHOENIXLTD', 'BRIGADE', 'SOBHA', 'ANANTRAJ', 'SIGNATURE'],
+  '^CNXPSUBANK': ['SBIN', 'BANKBARODA', 'CANBK', 'PNB', 'UNIONBANK', 'INDIANB', 'BANKINDIA', 'IOB', 'UCOBANK', 'CENTRALBK', 'MAHABANK', 'PSB'],
+};
+async function members(idx) {
+  const list = MEMBERS[idx]; if (!list) return { index: idx, rows: [], note: 'Is index ke stocks ki list abhi available nahi hai.' };
+  const q = await quotes(list.map(s => s + '.NS'));
+  const gaps = list.filter(s => !q.some(x => x.symbol === s + '.NS' && x.regularMarketPrice != null));
+  if (gaps.length) q.push(...await chartQuotes(gaps.map(s => s + '.NS'), 60e3)); // v7 sometimes skips a symbol; fill from chart data
+  const rows = q.filter(x => x.regularMarketPrice != null).map(x => ({
+    symbol: x.symbol.replace('.NS', ''), name: x.shortName || x.longName || '', price: x.regularMarketPrice, chg: x.regularMarketChange, chgPct: x.regularMarketChangePercent,
+    pe: x.trailingPE ?? null, mcap: x.marketCap ?? null, dma200: x.twoHundredDayAverage ?? null, wk52h: x.fiftyTwoWeekHigh ?? null, wk52l: x.fiftyTwoWeekLow ?? null,
+    above200: x.twoHundredDayAverage ? x.regularMarketPrice > x.twoHundredDayAverage : null,
+  })).filter(r => r.price != null);
+  const adv = rows.filter(r => r.chgPct > 0).length, dec = rows.filter(r => r.chgPct < 0).length;
+  return { index: idx, total: list.length, rows, adv, dec, unch: rows.length - adv - dec, above200: rows.filter(r => r.above200).length, missing: list.filter(s => !rows.some(r => r.symbol === s)) };
+}
 function searchIndices(q) {
   const s = q.trim().toLowerCase().replace(/\s+/g, ' ');
   if (s.length < 2) return [];
@@ -915,6 +948,7 @@ http.createServer(async (req, res) => {
     if (u.pathname === '/api/indices') return send(res, 200, await indices());
     if (u.pathname === '/api/screener') return send(res, 200, await screener(u.searchParams.get('ex') || 'NS'));
     if (u.pathname === '/api/finder') return send(res, 200, await finder());
+    if (u.pathname === '/api/members') return send(res, 200, await members((u.searchParams.get('index') || '').toUpperCase()));
     if (u.pathname === '/api/stream') return stream(req, res, (u.searchParams.get('symbols') || '').split(',').map(s => s.trim()).filter(Boolean));
     if (u.pathname === '/api/search') return send(res, 200, await search(u.searchParams.get('q') || ''));
     const f = u.pathname === '/' ? 'index.html' : u.pathname.slice(1);

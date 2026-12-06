@@ -210,6 +210,38 @@ document.querySelectorAll('#scr th').forEach(th => th.onclick = () => { const k 
 $('#ex').onchange = loadScr;
 function openS(s) { $('#q').value = s; go(); }
 function openIdx(s) { $('#ex').value = 'IDX'; $('#q').value = s; window.scrollTo(0, 0); go(); }
+function openMember(s) { $('#ex').value = 'NS'; window.scrollTo(0, 0); openS(s); }
+
+// ---------- index constituents ----------
+let mem = null, memK = 'chgPct', memD = -1;
+async function loadMembers(sym, name, my) {
+  const m = await fetch('/api/members?index=' + encodeURIComponent(sym), { signal: AbortSignal.timeout(60000) }).then(r => r.json()).catch(() => null);
+  if (my !== goId || !$('#members')) return;
+  if (!m || !m.rows?.length) { $('#members').innerHTML = `<h3>📋 Is index ke stocks</h3><p class="mut">${m?.note || 'Stocks abhi load nahi ho paaye. Thodi der baad dobara try karein.'}</p>`; return; }
+  mem = { ...m, name }; memK = 'chgPct'; memD = -1; drawMembers();
+}
+function memSort(k) { memD = memK === k ? -memD : -1; memK = k; drawMembers(); }
+function drawMembers() {
+  const m = mem, n = m.rows.length;
+  const rows = [...m.rows].sort((a, b) => { const A = a[memK], B = b[memK]; if (A == null) return 1; if (B == null) return -1; return (A > B ? 1 : A < B ? -1 : 0) * memD; });
+  const byChg = [...m.rows].sort((a, b) => b.chgPct - a.chgPct);
+  const chip = r => `<span style="cursor:pointer;display:inline-block;margin:2px 6px 2px 0" onclick="openMember('${r.symbol}')"><b>${r.symbol}</b> <span class="${cls(r.chgPct)}">${r.chgPct > 0 ? '+' : ''}${fmt(r.chgPct)}%</span></span>`;
+  const mood = m.adv > m.dec * 1.5 ? '🟢 Zyadatar stocks upar hain — market me khareedari (breadth strong)' : m.dec > m.adv * 1.5 ? '🔴 Zyadatar stocks neeche hain — market me bikwaali (breadth weak)' : '🟡 Mila-jula din — kuch upar, kuch neeche';
+  const th = (k, t, num = true) => `<th class="${num ? 'num' : ''}" style="cursor:pointer" onclick="memSort('${k}')">${t}${memK === k ? (memD < 0 ? ' ▼' : ' ▲') : ''}</th>`;
+  $('#members').innerHTML = `<h3>📋 ${m.name} ke saare stocks (${n})</h3>
+    <div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px">
+      <div><div class="mut">Aaj upar / neeche</div><b><span class="up">▲ ${m.adv}</span> / <span class="dn">▼ ${m.dec}</span>${m.unch ? ` / ${m.unch} same` : ''}</b></div>
+      <div><div class="mut">200 DMA ke upar</div><b>${m.above200} / ${n}</b> <span class="mut">(${fmt(m.above200 / n * 100, 0)}%)</span></div>
+      <div style="grid-column:span 2"><div class="mut">Market mood</div><b>${mood}</b></div>
+    </div>
+    <div style="margin-bottom:6px"><span class="mut">🚀 Sabse zyada badhe:</span> ${byChg.slice(0, 5).filter(r => r.chgPct > 0).map(chip).join('') || '<span class="mut">koi nahi</span>'}</div>
+    <div style="margin-bottom:10px"><span class="mut">📉 Sabse zyada gire:</span> ${byChg.slice(-5).reverse().filter(r => r.chgPct < 0).map(chip).join('') || '<span class="mut">koi nahi</span>'}</div>
+    <div style="overflow-x:auto"><table><thead><tr>${th('symbol', 'Stock', false)}${th('price', 'Price')}${th('chgPct', 'Aaj %')}${th('pe', 'P/E')}${th('mcap', 'M.Cap (Cr)')}<th class="num">200 DMA</th><th class="num">52W High se</th></tr></thead><tbody>
+    ${rows.map(r => `<tr style="cursor:pointer" onclick="openMember('${r.symbol}')"><td><b>${r.symbol}</b><br><small class="mut">${r.name}</small></td><td class="num">${fmt(r.price)}</td><td class="num ${cls(r.chgPct)}">${r.chgPct > 0 ? '+' : ''}${fmt(r.chgPct)}%</td><td class="num">${fmt(r.pe, 1)}</td><td class="num">${r.mcap ? fmt(r.mcap / 1e7, 0) : '—'}</td><td class="num ${r.above200 == null ? '' : r.above200 ? 'up' : 'dn'}">${r.above200 == null ? '—' : r.above200 ? 'Upar ✓' : 'Neeche ✗'}</td><td class="num ${cls(r.wk52h ? r.price / r.wk52h - 1 : null)}">${r.wk52h ? fmt((r.price / r.wk52h - 1) * 100, 1) + '%' : '—'}</td></tr>`).join('')}
+    </tbody></table></div>
+    <p class="mut" style="font-size:12px;margin-top:8px">👆 Kisi bhi stock par click karein — uska poora analysis khul jayega. Column heading par click karke sort karein.
+    List lagbhag sahi hai; NSE saal me 2 baar index badalta hai — exact list <a target="_blank" href="https://www.niftyindices.com/">niftyindices.com ↗</a> / <a target="_blank" href="https://www.bseindia.com/sensex/IndexHighlight.html">BSE ↗</a> par dekhein.${m.missing?.length ? ` (Data nahi mila: ${m.missing.join(', ')})` : ''}</p>`;
+}
 
 // ---------- stock analysis ----------
 let goId = 0;
@@ -231,6 +263,7 @@ async function go() {
   }
   try { render(d); }
   catch (e) { console.error(e); $('#stock').innerHTML = `<div class="card">❌ Page dikhane me galti hui: ${e.message}. Kripya ye message bhejein taaki theek kiya ja sake.</div>`; return; }
+  if (d.isIndex) loadMembers(d.symbol, d.name, my);
   if (d.resolvedFrom) $('#stock').insertAdjacentHTML('afterbegin', `<div class="card" style="border-color:var(--acc)">🔎 "${d.resolvedFrom}" ke liye <b>${d.symbol}</b> (${d.name}) dikha rahe hain.${d.alternatives?.length ? ` Doosre: ${d.alternatives.map(x => `<a href="#" onclick="$('#ex').value='${x.ex}';openS('${x.symbol}');return false">${x.symbol}</a>`).join(', ')}` : ''}</div>`);
   if (d.historyFrom) $('#stock').insertAdjacentHTML('afterbegin', `<div class="card" style="border-color:var(--acc)">ℹ️ Yahoo ke paas is stock ka BSE history data kam hai, isliye chart aur indicators NSE ke data se bane hain (dono exchange par price lagbhag same hota hai). Upar ka price BSE ka hai.</div>`);
 }
@@ -304,6 +337,7 @@ function render(d) {
     ${[['Fundamental', S.fundamental], ['Daily Trend (Intraday)', S.daily], ['Weekly Trend (Swing)', S.weekly], ['Monthly Trend (Positional)', S.monthly], ['Option Buying Setup', S.option]].map(([l, n]) => `<div class="score"><div class="n" style="color:${sc(n)}">${n ?? '—'}</div><div class="l">${l}</div></div>`).join('')}
   </div><p class="note">🟢 Pass &nbsp; 🟡 Theek-thaak &nbsp; 🔴 Fail &nbsp; ⚪ Data nahi. Score = pass parameters ka % (jinka data mila).</p></div>
 
+  ${d.isIndex ? '<div class="card" id="members"><h3>📋 Is index ke stocks</h3><div class="loading">Stocks load ho rahe hain…</div></div>' : ''}
   ${readerHTML(d)}
   ${d.isIndex ? '<div class="card note">📊 Ye ek <b>Index</b> hai (kai companies ka group), isliye P/E, ROE, saalana sales jaise company fundamentals yahan nahi hote. Chart, trend, RSI/MACD, Support/Resistance aur option setup sab available hain.</div>' : yearlyHTML(d)}
   <div class="card"><div class="head"><h3 style="margin:0">📊 Chart</h3>
